@@ -1,0 +1,162 @@
+#pragma once
+
+#include "bookmarks/bookmark_store.hpp"
+#include "dsp/demodulator.hpp"
+#include "dsp/spectrum.hpp"
+#include "record/audio_player.hpp"
+#include "record/audio_recorder.hpp"
+#include "record/iq_recorder.hpp"
+#include "scanner/autotune.hpp"
+#include "scanner/scanner.hpp"
+#include "sdr/device_manager.hpp"
+#include "sdr/iq_file_source.hpp"
+#include "sdr/rtl_sdr_source.hpp"
+#include "sdr/simulated_source.hpp"
+#include "util/ring_buffer.hpp"
+#include "util/types.hpp"
+
+#include <atomic>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace nesdr {
+
+struct RadioStatus {
+    bool running = false;
+    SourceKind source = SourceKind::Simulated;
+    std::string sourceName;
+    double centerHz = 100.0e6;
+    double vfoHz = 100.2e6;
+    double sampleRate = 2.4e6;
+    float signalDb = -120.0f;
+    bool squelchOpen = true;
+    DemodMode mode = DemodMode::WFM;
+    std::string message;
+};
+
+class RadioEngine {
+public:
+    RadioEngine();
+    ~RadioEngine();
+
+    bool start();
+    void stop();
+    bool running() const { return running_.load(); }
+
+    void setSourceKind(SourceKind kind, int rtlIndex = 0);
+    bool loadIqFile(const std::filesystem::path& path);
+    SourceKind sourceKind() const { return sourceKind_; }
+
+    void setVfo(double hz, bool retuneCenter = true);
+    double vfoHz() const { return vfoHz_.load(); }
+    double centerHz() const { return centerHz_.load(); }
+    void setCenter(double hz);
+    void setSampleRate(double sps);
+    double sampleRate() const { return sampleRate_.load(); }
+
+    void setDemod(const DemodConfig& cfg);
+    DemodConfig demod() const;
+
+    void setGainAuto(bool on);
+    void setRtlAgc(bool on);
+    void setGainDb(float db);
+    void setPpm(int ppm);
+    void setDirectSampling(DirectSampling mode);
+    void setOffsetTuning(bool on);
+    bool gainAuto() const { return gainAuto_; }
+    bool rtlAgc() const { return rtlAgc_; }
+    float gainDb() const { return gainDb_; }
+    int ppm() const { return ppm_; }
+    DirectSampling directSampling() const { return direct_; }
+    bool offsetTuning() const { return offsetTuning_; }
+    std::vector<float> gainSteps() const;
+
+    void setSpectrumConfig(const SpectrumConfig& cfg);
+    SpectrumConfig spectrumConfig() const;
+    SpectrumFrame spectrum() const;
+
+    RadioStatus status() const;
+    float signalDb() const { return signalDb_.load(); }
+    bool squelchOpen() const { return squelchOpen_.load(); }
+
+    // Audio produced by the DSP thread, consumed by the audio backend.
+    size_t pullAudio(float* out, size_t n);
+
+    void setAfc(bool on) { afc_ = on; }
+    bool afc() const { return afc_; }
+    PeakResult snapToPeak(bool wholeView, double searchHz = 50000.0);
+
+    Scanner& scanner() { return scanner_; }
+    void startScanner();
+    void stopScanner();
+    void tickScanner();
+
+    AudioRecorder& audioRecorder() { return audioRec_; }
+    IqRecorder& iqRecorder() { return iqRec_; }
+    AudioPlayer& audioPlayer() { return audioPlayer_; }
+    IqFileSource* iqSource();
+
+    BookmarkStore& bookmarks() { return bookmarks_; }
+    DeviceManager& devices() { return devices_; }
+
+    void selectVfoA();
+    void selectVfoB();
+    bool usingVfoB() const { return vfoB_; }
+    void swapVfos();
+
+    std::string lastError() const;
+
+private:
+    void worker();
+    void applyHardware();
+    void maybeRetuneCenter();
+    ISdrSource* source();
+
+    std::unique_ptr<SimulatedSource> sim_;
+    std::unique_ptr<RtlSdrSource> rtl_;
+    std::unique_ptr<IqFileSource> iq_;
+    SourceKind sourceKind_ = SourceKind::Simulated;
+    int rtlIndex_ = 0;
+
+    Demodulator demod_;
+    SpectrumAnalyzer spectrum_;
+    SpectrumConfig specCfg_{};
+    DemodConfig demodCfg_{};
+
+    std::atomic<bool> running_{false};
+    std::atomic<double> vfoHz_{100.2e6};
+    std::atomic<double> centerHz_{100.0e6};
+    std::atomic<double> sampleRate_{2.4e6};
+    std::atomic<float> signalDb_{-120.0f};
+    std::atomic<bool> squelchOpen_{true};
+    std::atomic<bool> afc_{false};
+
+    double vfoA_ = 100.2e6;
+    double vfoBFreq_ = 99.5e6;
+    bool vfoB_ = false;
+
+    bool gainAuto_ = true;
+    bool rtlAgc_ = false;
+    float gainDb_ = 29.7f;
+    int ppm_ = 0;
+    DirectSampling direct_ = DirectSampling::Disabled;
+    bool offsetTuning_ = false;
+
+    RingBuffer<float> audioBuf_{48000 * 2};
+    std::thread worker_;
+    mutable std::mutex mu_;
+    std::string lastError_;
+
+    Scanner scanner_;
+    AudioRecorder audioRec_;
+    IqRecorder iqRec_;
+    AudioPlayer audioPlayer_;
+    BookmarkStore bookmarks_;
+    DeviceManager devices_;
+};
+
+}  // namespace nesdr

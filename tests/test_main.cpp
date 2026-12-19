@@ -1,0 +1,19 @@
+#include "test_api.hpp"
+
+#include <iostream>
+
+int main() {
+    test_fft();
+    test_filters();
+    test_demod();
+    test_squelch();
+    test_autotune();
+    test_scanner();
+    test_wav();
+    test_iq();
+    test_bookmarks();
+    test_simulated();
+
+    std::cout << "Checks: " << g_checks << "  Failures: " << g_failures << "\n";
+    return g_failures == 0 ? 0 : 1;
+}

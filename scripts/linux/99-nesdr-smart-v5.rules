@@ -1,0 +1,10 @@
+# Nooelec NESDR SMArt v5 (RTL2832U) udev rules
+# USB ID 0bda:2838 is the common RTL2832U identifier used by this dongle.
+# Install:
+#   sudo cp 99-nesdr-smart-v5.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger
+# Then unplug and replug the NESDR.
+
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", MODE="0666", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2832", MODE="0666", GROUP="plugdev", TAG+="uaccess"

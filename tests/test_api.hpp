@@ -1,0 +1,32 @@
+#pragma once
+
+#include <cmath>
+#include <iostream>
+#include <string>
+
+inline int g_failures = 0;
+inline int g_checks = 0;
+
+inline void check(bool cond, const std::string& msg) {
+    ++g_checks;
+    if (!cond) {
+        ++g_failures;
+        std::cerr << "FAIL: " << msg << "\n";
+    }
+}
+
+inline void checkNear(double a, double b, double tol, const std::string& msg) {
+    check(std::abs(a - b) <= tol, msg + " (got " + std::to_string(a) + ", expected " +
+                                      std::to_string(b) + " +/- " + std::to_string(tol) + ")");
+}
+
+void test_fft();
+void test_filters();
+void test_demod();
+void test_squelch();
+void test_autotune();
+void test_scanner();
+void test_wav();
+void test_iq();
+void test_bookmarks();
+void test_simulated();
