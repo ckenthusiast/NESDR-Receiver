@@ -285,7 +285,8 @@ void AnalogTvEngine::tick() {
 
 bool AnalogTvEngine::copyFrame(std::vector<uint8_t>& rgb, int& width, int& height) {
     std::lock_guard<std::mutex> lock(mu_);
-    if (frame_.empty()) return false;
+    if (frameW_ <= 0 || frameH_ <= 0) return false;
+    if (frame_.size() != static_cast<size_t>(frameW_) * static_cast<size_t>(frameH_) * 3u) return false;
     rgb = frame_;
     width = frameW_;
     height = frameH_;
@@ -305,7 +306,9 @@ std::string AnalogTvEngine::message() const {
 size_t AnalogTvEngine::pullAudio(float* out, size_t n) {
     const size_t got = audio_.read(out, n);
     if (got < n) std::fill(out + got, out + n, 0.0f);
-    for (size_t i = 0; i < n; ++i) out[i] = mute_ ? 0.0f : out[i] * volume_;
+    const bool mute = mute_.load();
+    const float volume = volume_.load();
+    for (size_t i = 0; i < n; ++i) out[i] = mute ? 0.0f : out[i] * volume;
     return got;
 }
 
@@ -355,7 +358,8 @@ void AnalogTvEngine::worker() {
         }
         locked_ = locked;
         syncScore_ = locked ? 0.9f : 0.1f;
-        if (frame) {
+        if (frame && width > 0 && height > 0 &&
+            rgb.size() == static_cast<size_t>(width) * static_cast<size_t>(height) * 3u) {
             std::lock_guard<std::mutex> lock(mu_);
             frame_ = std::move(rgb);
             frameW_ = width;

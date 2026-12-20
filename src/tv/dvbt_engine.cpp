@@ -5,17 +5,22 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#ifndef _WIN32
+#include <csignal>
+#endif
 
 #ifdef __linux__
 #include <fcntl.h>
 #include <linux/dvb/dmx.h>
 #include <linux/dvb/frontend.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -72,6 +77,9 @@ const DvbtRfChannel* findDvbtChannel(int channel) {
 }
 
 DvbtEngine::DvbtEngine() {
+#ifndef _WIN32
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     storePath_ = configDir() / "dvbt_channels.json";
     frame_.assign(static_cast<size_t>(frameW_ * frameH_ * 3), 0);
 }
@@ -98,6 +106,7 @@ bool DvbtEngine::enter(bool simulated) {
 void DvbtEngine::leave() {
     stopScan();
     stopPlayback();
+    stopPopOut();
     closeHardware();
     active_ = false;
     std::lock_guard<std::mutex> lock(mu_);
@@ -130,7 +139,8 @@ void DvbtEngine::stopScan() {
 
 void DvbtEngine::tick() {
     if (!active_.load()) return;
-    if (simulated_ && playing_.load()) renderSimulatedFrame();
+    reapPopOut();
+    if (simulated_ && playing_.load() && !pipePlayback_.load()) renderSimulatedFrame();
     if (!simulated_) {
         DvbtStatus snap;
         if (readHardwareStats(snap)) {
@@ -187,7 +197,12 @@ bool DvbtEngine::play(const std::string& name) {
 void DvbtEngine::stopPlayback() {
     playStop_ = true;
     playing_ = false;
+#ifdef __linux__
+    const pid_t pid = ffmpegPid_.load();
+    if (pid > 0) kill(pid, SIGTERM);
+#endif
     if (playThread_.joinable()) playThread_.join();
+    pipePlayback_ = false;
     closeHardware();
     std::lock_guard<std::mutex> lock(mu_);
     status_.playing = false;
@@ -208,9 +223,57 @@ bool DvbtEngine::popOut() {
         status_.message = "Pop Out needs a live DVB-T transport stream";
         return false;
     }
-    const std::string cmd = "ffplay -hide_banner -loglevel error -f mpegts -i /dev/dvb/adapter0/dvr0 >/dev/null 2>&1 &";
-    return std::system(cmd.c_str()) == 0;
+    reapPopOut();
+    stopPopOut();
+    const pid_t pid = fork();
+    if (pid < 0) {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.message = "Could not start ffplay";
+        return false;
+    }
+    if (pid == 0) {
+        std::signal(SIGPIPE, SIG_IGN);
+        const int dvr = ::open("/dev/dvb/adapter0/dvr0", O_RDONLY | O_CLOEXEC);
+        const int nullFd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (dvr < 0 || nullFd < 0) _exit(127);
+        if (dvr != STDIN_FILENO) dup2(dvr, STDIN_FILENO);
+        else fcntl(STDIN_FILENO, F_SETFD, 0);
+        if (nullFd != STDOUT_FILENO) dup2(nullFd, STDOUT_FILENO);
+        else fcntl(STDOUT_FILENO, F_SETFD, 0);
+        if (nullFd != STDERR_FILENO) dup2(nullFd, STDERR_FILENO);
+        else fcntl(STDERR_FILENO, F_SETFD, 0);
+        const long maxFd = sysconf(_SC_OPEN_MAX);
+        const int limit = maxFd > 0 && maxFd < 4096 ? static_cast<int>(maxFd) : 4096;
+        for (int fd = 3; fd < limit; ++fd) ::close(fd);
+        execlp("ffplay", "ffplay", "-hide_banner", "-loglevel", "error", "-f", "mpegts", "-i", "pipe:0", nullptr);
+        _exit(127);
+    }
+    popPid_ = pid;
+    return true;
 #else
+    return false;
+#endif
+}
+
+bool DvbtEngine::playMpegTsFile(const std::filesystem::path& path, uint16_t serviceId) {
+#ifdef __linux__
+    stopPlayback();
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    playing_ = true;
+    playStop_ = false;
+    pipePlayback_ = true;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.playing = true;
+        status_.playingName = path.filename().string();
+        status_.message = "Playing recorded MPEG-TS";
+    }
+    playThread_ = std::thread([this, fd, serviceId] { decodeLoop(fd, serviceId, true, true); });
+    return true;
+#else
+    (void)path;
+    (void)serviceId;
     return false;
 #endif
 }
@@ -233,6 +296,7 @@ std::vector<DvbtService> DvbtEngine::services() const {
 bool DvbtEngine::copyFrame(std::vector<uint8_t>& rgb, int& width, int& height) {
     std::lock_guard<std::mutex> lock(mu_);
     if (frameSeq_ == 0) return false;
+    if (frame_.size() != static_cast<size_t>(frameW_) * static_cast<size_t>(frameH_) * 3u) return false;
     rgb = frame_;
     width = frameW_;
     height = frameH_;
@@ -243,7 +307,9 @@ bool DvbtEngine::copyFrame(std::vector<uint8_t>& rgb, int& width, int& height) {
 size_t DvbtEngine::pullAudio(float* out, size_t n) {
     const size_t got = audio_.read(out, n);
     if (got < n) std::fill(out + got, out + n, 0.0f);
-    for (size_t i = 0; i < n; ++i) out[i] = mute_ ? 0.0f : out[i] * volume_;
+    const bool mute = mute_.load();
+    const float volume = volume_.load();
+    for (size_t i = 0; i < n; ++i) out[i] = mute ? 0.0f : out[i] * volume;
     return got;
 }
 
@@ -475,9 +541,10 @@ bool DvbtEngine::tuneHardware(const DvbtRfChannel& ch) {
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1800);
     while (std::chrono::steady_clock::now() < deadline) {
+        if (playStop_.load()) return false;
         fe_status_t st = static_cast<fe_status_t>(0);
         if (ioctl(frontendFd_, FE_READ_STATUS, &st) == 0 && (st & FE_HAS_LOCK)) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
     }
     return false;
 #else
@@ -607,6 +674,10 @@ bool DvbtEngine::collectSi(int dwellMs) {
 
 void DvbtEngine::playbackLoop() {
 #ifdef __linux__
+    if (playStop_.load()) {
+        playing_ = false;
+        return;
+    }
     DvbtService chosen;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -617,12 +688,12 @@ void DvbtEngine::playbackLoop() {
     const DvbtRfChannel* rf = findDvbtChannel(chosen.channel);
     if (!rf || !tuneHardware(*rf)) {
         std::lock_guard<std::mutex> lock(mu_);
-        status_.message = "Could not lock the multiplex";
+        if (!playStop_.load()) status_.message = "Could not lock the multiplex";
         playing_ = false;
         return;
     }
-    demuxFd_ = ::open("/dev/dvb/adapter0/demux0", O_RDWR | O_NONBLOCK);
-    dvrFd_ = ::open("/dev/dvb/adapter0/dvr0", O_RDONLY | O_NONBLOCK);
+    demuxFd_ = ::open("/dev/dvb/adapter0/demux0", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    dvrFd_ = ::open("/dev/dvb/adapter0/dvr0", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (demuxFd_ < 0 || dvrFd_ < 0) {
         std::lock_guard<std::mutex> lock(mu_);
         status_.message = "Could not open the DVB demux";
@@ -636,72 +707,293 @@ void DvbtEngine::playbackLoop() {
     pes.pes_type = DMX_PES_OTHER;
     pes.flags = DMX_IMMEDIATE_START;
     ioctl(demuxFd_, DMX_SET_PES_FILTER, &pes);
+    if (playStop_.load()) {
+        playing_ = false;
+        return;
+    }
+    decodeLoop(dvrFd_, chosen.serviceId, false, false);
+#else
+    playing_ = false;
+#endif
+}
+
+void DvbtEngine::reapPopOut() {
+#ifdef __linux__
+    const pid_t pid = popPid_.load();
+    if (pid <= 0) return;
+    if (waitpid(pid, nullptr, WNOHANG) == pid) popPid_.store(-1);
+#endif
+}
+
+void DvbtEngine::stopPopOut() {
+#ifdef __linux__
+    const pid_t pid = popPid_.exchange(-1);
+    if (pid <= 0) return;
+    kill(pid, SIGTERM);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (waitpid(pid, nullptr, WNOHANG) == pid) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, nullptr, 0);
+#endif
+}
+
+void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool loopFile) {
+#ifdef __linux__
+    auto closeTs = [&] {
+        if (closeTsFd && tsFd >= 0) {
+            ::close(tsFd);
+            tsFd = -1;
+        }
+    };
+    auto setMessage = [&](const std::string& text) {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.message = text;
+    };
 
     int inPipe[2] = {-1, -1};
     int videoPipe[2] = {-1, -1};
     int audioPipe[2] = {-1, -1};
-    if (pipe(inPipe) != 0 || pipe(videoPipe) != 0 || pipe(audioPipe) != 0) {
+    auto makePipe = [](int fds[2]) {
+        if (pipe2(fds, O_CLOEXEC) == 0) return true;
+        if (pipe(fds) != 0) return false;
+        fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+        fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+        return true;
+    };
+    if (!makePipe(inPipe) || !makePipe(videoPipe) || !makePipe(audioPipe)) {
+        setMessage("Could not create ffmpeg pipes");
         playing_ = false;
+        closeTs();
         return;
     }
+
     const pid_t pid = fork();
-    if (pid == 0) {
-        dup2(inPipe[0], STDIN_FILENO);
-        dup2(videoPipe[1], STDOUT_FILENO);
-        dup2(audioPipe[1], 3);
+    if (pid < 0) {
         ::close(inPipe[0]);
         ::close(inPipe[1]);
         ::close(videoPipe[0]);
         ::close(videoPipe[1]);
         ::close(audioPipe[0]);
         ::close(audioPipe[1]);
+        setMessage("Could not start ffmpeg");
+        playing_ = false;
+        closeTs();
+        return;
+    }
+    if (pid == 0) {
+        std::signal(SIGPIPE, SIG_IGN);
+        auto relocate = [](int fd) {
+            if (fd > 3) return fd;
+            return fcntl(fd, F_DUPFD_CLOEXEC, 4);
+        };
+        auto adopt = [](int from, int to) {
+            if (from != to) dup2(from, to);
+            else fcntl(to, F_SETFD, 0);
+        };
+        const int inFd = relocate(inPipe[0]);
+        const int videoFd = relocate(videoPipe[1]);
+        const int audioFd = relocate(audioPipe[1]);
+        if (inFd < 0 || videoFd < 0 || audioFd < 0) _exit(127);
+        adopt(inFd, STDIN_FILENO);
+        adopt(videoFd, STDOUT_FILENO);
+        adopt(audioFd, 3);
+        const long maxFd = sysconf(_SC_OPEN_MAX);
+        const int limit = maxFd > 0 && maxFd < 4096 ? static_cast<int>(maxFd) : 4096;
+        for (int fd = 4; fd < limit; ++fd) ::close(fd);
         char mapV[64];
         char mapA[64];
-        std::snprintf(mapV, sizeof(mapV), "0:p:%u:v:0", chosen.serviceId);
-        std::snprintf(mapA, sizeof(mapA), "0:p:%u:a:0", chosen.serviceId);
-        execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-f", "mpegts",
-               "-i", "pipe:0", "-map", mapV, "-vf", "scale=640:360,fps=25", "-pix_fmt", "rgb24", "-f", "rawvideo",
-               "pipe:1", "-map", mapA, "-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:3", nullptr);
+        if (serviceId > 0) {
+            std::snprintf(mapV, sizeof(mapV), "0:p:%u:v:0?", static_cast<unsigned>(serviceId));
+            std::snprintf(mapA, sizeof(mapA), "0:p:%u:a:0?", static_cast<unsigned>(serviceId));
+        } else {
+            std::snprintf(mapV, sizeof(mapV), "0:v:0?");
+            std::snprintf(mapA, sizeof(mapA), "0:a:0?");
+        }
+        execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-probesize",
+               "1500000", "-analyzeduration", "1500000", "-err_detect", "ignore_err", "-f", "mpegts", "-i", "pipe:0",
+               "-map", mapV, "-vf", "scale=640:360,fps=25", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1", "-map",
+               mapA, "-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:3", nullptr);
         _exit(127);
     }
+
     ::close(inPipe[0]);
     ::close(videoPipe[1]);
     ::close(audioPipe[1]);
-    fcntl(videoPipe[0], F_SETFL, O_NONBLOCK);
-    fcntl(audioPipe[0], F_SETFL, O_NONBLOCK);
+    ffmpegPid_ = pid;
+    if (playStop_.load()) kill(pid, SIGTERM);
+
+    const int inFlags = fcntl(inPipe[1], F_GETFL, 0);
+    if (inFlags >= 0) fcntl(inPipe[1], F_SETFL, inFlags | O_NONBLOCK);
+    const int tsFlags = fcntl(tsFd, F_GETFL, 0);
+    if (tsFlags >= 0) fcntl(tsFd, F_SETFL, tsFlags | O_NONBLOCK);
+
+    std::thread videoReader([this, videoFd = videoPipe[0]] {
+        const size_t frameBytes = static_cast<size_t>(frameW_) * static_cast<size_t>(frameH_) * 3u;
+        std::vector<uint8_t> frame(frameBytes);
+        size_t got = 0;
+        while (!playStop_.load()) {
+            const ssize_t n = ::read(videoFd, frame.data() + got, frameBytes - got);
+            if (n > 0) {
+                got += static_cast<size_t>(n);
+                if (got == frameBytes) {
+                    std::lock_guard<std::mutex> lock(mu_);
+                    frame_ = frame;
+                    frameSeq_++;
+                    got = 0;
+                }
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+    });
+    std::thread audioReader([this, audioFd = audioPipe[0]] {
+        float pcm[1024];
+        uint8_t hold[sizeof(float)]{};
+        size_t held = 0;
+        while (!playStop_.load()) {
+            uint8_t raw[sizeof(pcm)];
+            const ssize_t n = ::read(audioFd, raw, sizeof(raw));
+            if (n > 0) {
+                size_t offset = 0;
+                if (held > 0) {
+                    while (held < sizeof(float) && offset < static_cast<size_t>(n)) hold[held++] = raw[offset++];
+                    if (held == sizeof(float)) {
+                        float sample = 0.0f;
+                        std::memcpy(&sample, hold, sizeof(float));
+                        audio_.write(&sample, 1);
+                        held = 0;
+                    }
+                }
+                const size_t bytes = static_cast<size_t>(n) - offset;
+                const size_t samples = bytes / sizeof(float);
+                if (samples > 0) {
+                    std::memcpy(pcm, raw + offset, samples * sizeof(float));
+                    audio_.write(pcm, samples);
+                }
+                const size_t rem = bytes % sizeof(float);
+                if (rem > 0) {
+                    std::memcpy(hold, raw + offset + samples * sizeof(float), rem);
+                    held = rem;
+                }
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+    });
 
     std::vector<uint8_t> ts(188 * 32);
-    std::vector<uint8_t> frame(static_cast<size_t>(frameW_ * frameH_ * 3));
-    size_t frameGot = 0;
-    std::vector<float> pcm(1024);
-    while (!playStop_.load()) {
-        const ssize_t n = ::read(dvrFd_, ts.data(), ts.size());
-        if (n > 0) {
-            const ssize_t wrote = ::write(inPipe[1], ts.data(), static_cast<size_t>(n));
-            (void)wrote;
+    std::vector<uint8_t> pending;
+    size_t pendingOff = 0;
+    bool pipeBroken = false;
+    while (!playStop_.load() && !pipeBroken) {
+        int status = 0;
+        const pid_t waited = waitpid(pid, &status, WNOHANG);
+        if (waited == pid) {
+            ffmpegPid_ = -1;
+            if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+                setMessage("ffmpeg exited while decoding the transport stream");
+            } else if (WIFSIGNALED(status)) {
+                setMessage("ffmpeg stopped while decoding the transport stream");
+            }
+            playing_ = false;
+            break;
         }
-        const ssize_t vn = ::read(videoPipe[0], frame.data() + frameGot, frame.size() - frameGot);
-        if (vn > 0) {
-            frameGot += static_cast<size_t>(vn);
-            if (frameGot == frame.size()) {
-                std::lock_guard<std::mutex> lock(mu_);
-                frame_ = frame;
-                frameSeq_++;
-                frameGot = 0;
+
+        pollfd fds[2]{};
+        fds[0].fd = tsFd;
+        fds[0].events = POLLIN;
+        fds[1].fd = inPipe[1];
+        fds[1].events = POLLOUT;
+        const int ready = poll(fds, pendingOff < pending.size() ? 2 : 1, 20);
+        if (ready < 0 && errno != EINTR) break;
+
+        auto flushPending = [&]() {
+            while (pendingOff < pending.size() && !playStop_.load()) {
+                const ssize_t wrote =
+                    ::write(inPipe[1], pending.data() + pendingOff, pending.size() - pendingOff);
+                if (wrote > 0) {
+                    pendingOff += static_cast<size_t>(wrote);
+                    continue;
+                }
+                if (wrote < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+                if (wrote < 0 && errno == EINTR) continue;
+                if (wrote < 0 && errno == EPIPE) {
+                    setMessage("ffmpeg closed the transport-stream pipe");
+                    pipeBroken = true;
+                }
+                pending.clear();
+                pendingOff = 0;
+                return;
+            }
+            if (pendingOff >= pending.size()) {
+                pending.clear();
+                pendingOff = 0;
+            }
+        };
+
+        if (pendingOff < pending.size()) flushPending();
+        if (pipeBroken || playStop_.load()) break;
+
+        if (pending.empty() && (fds[0].revents & (POLLIN | POLLHUP))) {
+            const ssize_t n = ::read(tsFd, ts.data(), ts.size());
+            if (n > 0) {
+                pending.assign(ts.begin(), ts.begin() + n);
+                pendingOff = 0;
+                flushPending();
+                if (!pending.empty() && pendingOff == 0) {
+                    // The pipe accepted nothing. Drop this live chunk rather than blocking.
+                    pending.clear();
+                } else if (!pending.empty() && pendingOff < pending.size()) {
+                    // Keep the unwritten tail so the transport stream stays aligned.
+                }
+            } else if (n == 0 && loopFile) {
+                if (lseek(tsFd, 0, SEEK_SET) < 0) break;
+            } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                break;
             }
         }
-        const ssize_t an = ::read(audioPipe[0], pcm.data(), pcm.size() * sizeof(float));
-        if (an > 0) audio_.write(pcm.data(), static_cast<size_t>(an) / sizeof(float));
-        if (n <= 0 && vn <= 0 && an <= 0) std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        if (loopFile) std::this_thread::sleep_for(std::chrono::milliseconds(4));
     }
-    ::close(inPipe[1]);
-    ::close(videoPipe[0]);
-    ::close(audioPipe[0]);
-    if (pid > 0) {
-        kill(pid, SIGTERM);
-        waitpid(pid, nullptr, 0);
+
+    if (inPipe[1] >= 0) {
+        ::close(inPipe[1]);
+        inPipe[1] = -1;
     }
+    playStop_ = true;
+    pid_t live = ffmpegPid_.load();
+    if (live > 0) {
+        kill(live, SIGTERM);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        bool reaped = false;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (waitpid(live, nullptr, WNOHANG) == live) {
+                reaped = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (!reaped) {
+            kill(live, SIGKILL);
+            waitpid(live, nullptr, 0);
+        }
+        ffmpegPid_ = -1;
+    }
+    if (videoReader.joinable()) videoReader.join();
+    if (audioReader.joinable()) audioReader.join();
+    if (videoPipe[0] >= 0) ::close(videoPipe[0]);
+    if (audioPipe[0] >= 0) ::close(audioPipe[0]);
+    closeTs();
+    playing_ = false;
 #else
+    (void)tsFd;
+    (void)serviceId;
+    (void)closeTsFd;
+    (void)loopFile;
     playing_ = false;
 #endif
 }

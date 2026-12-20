@@ -134,8 +134,8 @@ private:
     int frameW_ = 320;
     int frameH_ = 288;
     RingBuffer<float> audio_{48000};
-    float volume_ = 0.7f;
-    bool mute_ = false;
+    std::atomic<float> volume_{0.7f};
+    std::atomic<bool> mute_{false};
     std::atomic<bool> locked_{false};
     std::atomic<float> syncScore_{0.0f};
     std::atomic<bool> scanning_{false};

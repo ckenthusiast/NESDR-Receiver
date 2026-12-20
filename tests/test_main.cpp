@@ -1,8 +1,14 @@
 #include "test_api.hpp"
 
 #include <iostream>
+#ifndef _WIN32
+#include <csignal>
+#endif
 
 int main() {
+#ifndef _WIN32
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     test_fft();
     test_filters();
     test_demod();

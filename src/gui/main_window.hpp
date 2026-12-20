@@ -53,6 +53,7 @@ private:
     void leaveDvbtMode();
     void enterAnalogMode();
     void tickTv();
+    size_t pullOutputAudio(float* out, size_t n);
     void uploadTvTexture(const std::vector<uint8_t>& rgb, int width, int height, unsigned& texture, int& texW,
                          int& texH);
     void tuneCivilian(const CivilianStation& station);

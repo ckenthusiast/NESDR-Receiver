@@ -11,6 +11,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <sys/types.h>
+#endif
+
 namespace nesdr {
 
 struct DvbtRfChannel {
@@ -79,6 +83,8 @@ public:
     bool play(const std::string& name);
     void stopPlayback();
     bool popOut();
+    // Feeds a recorded transport stream through the same ffmpeg pipes as live DVB-T.
+    bool playMpegTsFile(const std::filesystem::path& path, uint16_t serviceId);
 
     DvbtStatus status() const;
     std::vector<DvbtService> services() const;
@@ -95,6 +101,9 @@ public:
 private:
     void scanLoop(bool includeVhf);
     void playbackLoop();
+    void decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool loopFile);
+    void reapPopOut();
+    void stopPopOut();
     void renderSimulatedFrame();
     bool tuneHardware(const DvbtRfChannel& ch);
     bool readHardwareStats(DvbtStatus& st);
@@ -121,8 +130,9 @@ private:
     uint64_t frameSeq_ = 0;
     uint64_t frameSeen_ = 0;
     RingBuffer<float> audio_{48000};
-    float volume_ = 0.7f;
-    bool mute_ = false;
+    std::atomic<float> volume_{0.7f};
+    std::atomic<bool> mute_{false};
+    std::atomic<bool> pipePlayback_{false};
     double simPhase_ = 0.0;
     int simTick_ = 0;
 
@@ -130,6 +140,8 @@ private:
     int frontendFd_ = -1;
     int demuxFd_ = -1;
     int dvrFd_ = -1;
+    std::atomic<pid_t> ffmpegPid_{-1};
+    std::atomic<pid_t> popPid_{-1};
 #endif
 };
 

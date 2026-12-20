@@ -4,12 +4,19 @@
 #include "tv/dvbt_engine.hpp"
 #include "tv/mpeg_ts.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <string>
 #include <thread>
 #include <vector>
+
+#ifndef _WIN32
+#include <csignal>
+#endif
 
 namespace {
 
@@ -190,4 +197,95 @@ void test_tv() {
     }
     check(ntscFrame, "NTSC decoder completes a raster");
     check(ntsc.width() == 320 && ntsc.height() == 240, "NTSC raster is 320x240");
+    check(ntsc.rgb().size() == 320u * 240u * 3u, "NTSC raster has RGB pixels");
+    check(pal.rgb().size() == static_cast<size_t>(pal.width()) * static_cast<size_t>(pal.height()) * 3u,
+          "PAL OpenGL upload size matches the RGB buffer");
+    check(ntsc.rgb().size() == static_cast<size_t>(ntsc.width()) * static_cast<size_t>(ntsc.height()) * 3u,
+          "NTSC OpenGL upload size matches the RGB buffer");
+
+#ifndef _WIN32
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
+    DvbtEngine restart;
+    restart.setStorePath(dir / "dvbt_restart.json");
+    check(restart.enter(true), "simulated DVB-T restarts for playback teardown");
+    restart.startScan(false);
+    const auto restartDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (restart.status().scanning && std::chrono::steady_clock::now() < restartDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    check(restart.play("BBC One"), "simulated playback starts before teardown");
+    restart.setVolume(0.5f, false);
+    restart.tick();
+    float pcm[480];
+    restart.pullAudio(pcm, 480);
+    float peak = 0.0f;
+    for (float sample : pcm) peak = std::max(peak, std::fabs(sample));
+    check(peak > 0.001f && peak <= 0.5f, "DVB-T audio applies volume");
+    restart.setVolume(0.5f, true);
+    restart.pullAudio(pcm, 480);
+    bool silent = true;
+    for (float sample : pcm) silent = silent && sample == 0.0f;
+    check(silent, "DVB-T audio mute silences the callback buffer");
+    for (int i = 0; i < 4; ++i) {
+        const auto stopAt = std::chrono::steady_clock::now();
+        restart.stopPlayback();
+        const auto stopMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stopAt).count();
+        check(stopMs < 500, "simulated DVB-T stopPlayback returns within 500 ms");
+        check(restart.play("BBC One"), "simulated DVB-T playback restarts");
+        restart.tick();
+    }
+    restart.leave();
+
+    const bool haveFfmpeg = std::system("ffmpeg -hide_banner -loglevel error -version >/dev/null 2>&1") == 0;
+    if (haveFfmpeg) {
+        const auto tsPath = dir / "synthetic.ts";
+        const std::string gen =
+            "ffmpeg -y -hide_banner -loglevel error -f lavfi -i testsrc=size=320x240:rate=25 "
+            "-f lavfi -i sine=frequency=440:sample_rate=48000 -t 0.6 -c:v mpeg2video -b:v 600k "
+            "-c:a mp2 -f mpegts \"" +
+            tsPath.string() + "\"";
+        check(std::system(gen.c_str()) == 0, "ffmpeg writes a synthetic MPEG-TS");
+        DvbtEngine pipe;
+        pipe.setStorePath(dir / "dvbt_pipe.json");
+        check(pipe.playMpegTsFile(tsPath, 1), "synthetic MPEG-TS playback starts");
+        bool gotFrame = false;
+        bool gotAudio = false;
+        pipe.setVolume(1.0f, false);
+        const auto frameDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+        std::vector<uint8_t> decoded;
+        int dw = 0, dh = 0;
+        while (std::chrono::steady_clock::now() < frameDeadline) {
+            if (pipe.copyFrame(decoded, dw, dh)) {
+                gotFrame = decoded.size() == static_cast<size_t>(dw) * static_cast<size_t>(dh) * 3u && dw == 640 &&
+                           dh == 360;
+                if (gotFrame) break;
+            }
+            float audio[256];
+            pipe.pullAudio(audio, 256);
+            for (float sample : audio) {
+                if (std::fabs(sample) > 0.0001f) gotAudio = true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        check(gotFrame, "ffmpeg pipe playback publishes a 640x360 RGB frame");
+        check(gotAudio, "ffmpeg pipe playback feeds the DVB-T audio ring");
+        const auto pipeStopAt = std::chrono::steady_clock::now();
+        pipe.stopPlayback();
+        const auto pipeStopMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - pipeStopAt)
+                .count();
+        check(pipeStopMs < 500, "MPEG-TS playback stopPlayback returns within 500 ms");
+        check(pipe.playMpegTsFile(tsPath, 1), "synthetic MPEG-TS playback restarts");
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        const auto restartStopAt = std::chrono::steady_clock::now();
+        pipe.stopPlayback();
+        const auto restartStopMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - restartStopAt)
+                .count();
+        check(restartStopMs < 500, "restarted MPEG-TS playback stops within 500 ms");
+        pipe.leave();
+    }
+    std::filesystem::remove_all(dir);
 }

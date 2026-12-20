@@ -9,11 +9,23 @@
 
 namespace nesdr {
 
+size_t MainWindow::pullOutputAudio(float* out, size_t n) {
+    if (sidebarTab_ == 4 && tvMode_ == 0 && dvbt_.status().playing) return dvbt_.pullAudio(out, n);
+    if (sidebarTab_ == 4 && tvMode_ == 1 && analog_.controls().sound != TvSoundCarrier::Off) {
+        return analog_.pullAudio(out, n);
+    }
+    if (dab_.active()) return dab_.pullAudio(out, n);
+    return radio_.pullAudio(out, n);
+}
+
 void MainWindow::uploadTvTexture(const std::vector<uint8_t>& rgb, int width, int height, unsigned& texture, int& texW,
                                  int& texH) {
-    if (rgb.empty() || width <= 0 || height <= 0) return;
+    if (width <= 0 || height <= 0) return;
+    const size_t need = static_cast<size_t>(width) * static_cast<size_t>(height) * 3u;
+    if (rgb.size() != need) return;
     if (!texture) glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     if (texW != width || texH != height) {

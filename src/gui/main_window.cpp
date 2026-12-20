@@ -189,14 +189,7 @@ bool MainWindow::init() {
         radio_.bookmarks().save(bookmarksPath());
     }
 
-    audio_.start(-1, [this](float* out, size_t n) {
-        if (sidebarTab_ == 4 && tvMode_ == 0 && dvbt_.status().playing) return dvbt_.pullAudio(out, n);
-        if (sidebarTab_ == 4 && tvMode_ == 1 && analog_.controls().sound != TvSoundCarrier::Off) {
-            return analog_.pullAudio(out, n);
-        }
-        if (dab_.active()) return dab_.pullAudio(out, n);
-        return radio_.pullAudio(out, n);
-    });
+    audio_.start(-1, [this](float* out, size_t n) { return pullOutputAudio(out, n); });
     if (demoV3_) {
         radio_.setSourceKind(SourceKind::Simulated);
         drawerOpen_ = true;
@@ -895,10 +888,7 @@ void MainWindow::drawAdvanced() {
         ImGui::TextUnformatted("Audio output");
         if (ImGui::Combo("##audio", &audioDevice_, names.data(), static_cast<int>(names.size()))) {
             audio_.stop();
-            audio_.start(audioDevice_, [this](float* out, size_t n) {
-                if (dab_.active()) return dab_.pullAudio(out, n);
-                return radio_.pullAudio(out, n);
-            });
+            audio_.start(audioDevice_, [this](float* out, size_t n) { return pullOutputAudio(out, n); });
         }
     }
 
