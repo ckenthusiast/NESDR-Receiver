@@ -1,7 +1,11 @@
 #pragma once
 
 #include "bookmarks/bookmark_store.hpp"
+#include "decode/decoder_hub.hpp"
+#include "dsp/cleanup.hpp"
 #include "dsp/demodulator.hpp"
+#include "scanner/band_sweep.hpp"
+#include "scanner/scan_history.hpp"
 #include "dsp/rds.hpp"
 #include "dsp/spectrum.hpp"
 #include "radio/band_plan.hpp"
@@ -153,6 +157,37 @@ public:
     SessionSettings captureSettings() const;
     void applySettings(const SessionSettings& s);
 
+    void setClean(const CleanConfig& cfg);
+    CleanConfig clean() const { return cleanCfg_; }
+    CleanStatus cleanStatus() const;
+    void setDecoderToggles(const DecoderToggles& t);
+    DecoderToggles decoderToggles() const { return hub_.toggles(); }
+    std::vector<DecodedMessage> decodedMessages() const { return hub_.messages(); }
+    void clearDecodedMessages() { hub_.clear(); }
+    void retainLatestDecodedMessages() { hub_.retainLatestPerProtocol(); }
+
+    void startAllBandScan();
+    void startFullSpectrumScan();
+    void startDigitalHunt();
+    void startDemoAutomation();
+    void pauseAutomation();
+    void resumeAutomation();
+    void stopAutomation();
+    void tickAutomation();
+    void setContinuousWatch(bool on) { continuousWatch_ = on; }
+    bool continuousWatch() const { return continuousWatch_; }
+    bool automationActive() const { return autoActive_; }
+    bool automationPaused() const { return autoPaused_; }
+    std::string automationBand() const { return autoBand_; }
+    std::string automationKind() const { return autoKind_; }
+    float automationProgress() const { return autoProgress_; }
+    int automationHits() const { return autoHits_; }
+    std::string automationWavelength() const;
+
+    ScanHistoryStore& scanHistory() { return history_; }
+    std::vector<ScanSignal> currentScanSignals() const;
+    void tuneSignal(const ScanSignal& s);
+
 private:
     void worker();
     void applyHardware();
@@ -225,6 +260,37 @@ private:
     double scanCursorHz_ = 0.0;
     std::vector<ScanHit> scanHits_;
     mutable std::mutex scanMu_;
+
+    DecoderHub hub_;
+    CleanConfig cleanCfg_{};
+    ScanHistoryStore history_;
+    ScanSession session_;
+    mutable std::mutex histMu_;
+
+    bool autoActive_ = false;
+    bool autoPaused_ = false;
+    bool continuousWatch_ = false;
+    bool demoChain_ = false;
+    std::string autoKind_;
+    std::string autoBand_;
+    float autoProgress_ = 0.0f;
+    int autoHits_ = 0;
+    std::vector<SweepBand> autoBands_;
+    std::vector<HuntTarget> hunt_;
+    size_t autoIndex_ = 0;
+    double autoCursorHz_ = 0.0;
+    int autoPhase_ = 0;  // 0 settle, 1 dwell
+    double autoWaitUntil_ = 0.0;
+    std::vector<ScanSignal> dwellQueue_;
+    size_t dwellIndex_ = 0;
+    std::atomic<float> clipFraction_{0.0f};
+    double lastCleanAdjust_ = 0.0;
+
+    void beginAutomation(const std::string& kind);
+    void applySweepBand(const SweepBand& band, double cursorHz);
+    void finishAutomation();
+    void recordDwell(const ScanSignal& seed);
+    double nowSec() const;
 };
 
 }  // namespace nesdr

@@ -4,6 +4,8 @@
 #include "dsp/signal_gen.hpp"
 #include "sdr/sdr_source.hpp"
 
+#include <string>
+
 #include <chrono>
 #include <vector>
 
@@ -45,6 +47,8 @@ public:
 
 private:
     void rebuildDefaultSignals();
+    void rebuildDigital();
+    void generateDigital(Complex* out, size_t n);
 
     bool open_ = false;
     bool realtime_ = true;
@@ -60,6 +64,19 @@ private:
     std::vector<RdsEncoder> rds_;
     std::chrono::steady_clock::time_point start_{};
     uint64_t produced_ = 0;
+
+    struct DigitalEmitter {
+        enum class Kind { Cw, Rtty, NfmAudio, Adsb } kind = Kind::Cw;
+        double frequencyHz = 0.0;
+        float amplitude = 0.3f;
+        std::vector<float> audio;
+        double audioPos = 0.0;
+        double carrierPhase = 0.0;
+        double fmPhase = 0.0;
+    };
+    std::vector<DigitalEmitter> digital_;
+    double digitalRate_ = 0.0;
+    uint64_t sampleClock_ = 0;
 };
 
 }  // namespace nesdr

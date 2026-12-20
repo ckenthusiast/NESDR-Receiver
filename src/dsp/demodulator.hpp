@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dsp/cleanup.hpp"
 #include "dsp/filters.hpp"
 #include "util/types.hpp"
 
@@ -34,9 +35,16 @@ public:
     size_t process(const Complex* iq, size_t n, float* audioOut, size_t audioCap);
 
     float signalDb() const { return signalDb_; }
-    bool squelchOpen() const { return squelch_.open(); }
+    bool squelchOpen() const { return clean_.softSquelch && clean_.autoClean ? softSql_.open() : squelch_.open(); }
     double ifRate() const { return ifRate_; }
     const std::vector<float>& mpx() const { return mpx_; }
+    // Demodulated audio before hi-cut, noise reduction, AGC and squelch, for decoders.
+    const std::vector<float>& decoderAudio() const { return decoderAudio_; }
+
+    void setClean(const CleanConfig& cfg);
+    const CleanConfig& clean() const { return clean_; }
+    CleanStatus cleanStatus() const { return cleanStatus_; }
+    void setMeasuredSnr(float snrDb) { snrDb_ = snrDb; }
 
 private:
     void rebuild();
@@ -66,6 +74,17 @@ private:
     std::vector<float> demod_;
     std::vector<float> mpx_;
     std::vector<float> resampled_;
+    std::vector<float> decoderAudio_;
+
+    CleanConfig clean_{};
+    CleanStatus cleanStatus_{};
+    IqNoiseBlanker blanker_;
+    FirFilter mpxLpf_;
+    AdaptiveHiCut hiCut_;
+    AudioNoiseReducer nr_;
+    SoftSquelch softSql_;
+    float snrDb_ = 20.0f;
+    std::vector<Complex> blanked_;
 };
 
 }  // namespace nesdr

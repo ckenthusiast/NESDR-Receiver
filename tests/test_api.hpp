@@ -34,3 +34,6 @@ void test_rds();
 void test_snr();
 void test_bands();
 void test_session();
+void test_decoders();
+void test_scan();
+void test_cleanup();

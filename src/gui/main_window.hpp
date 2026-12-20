@@ -19,6 +19,7 @@ public:
 
     bool init();
     void run();
+    void setDemoV3(bool on) { demoV3_ = on; }
 
 private:
     void frame();
@@ -31,6 +32,8 @@ private:
     void drawAdvanced();
     void drawDrawer();
     void drawStatus();
+    void drawScanBar();
+    void tickDemo();
     void persist();
     void saveBookmark();
     void tuneBookmark(const Bookmark& b);
@@ -75,6 +78,17 @@ private:
     char vfoEdit_[32] = {};
     double saveAccum_ = 0.0;
     std::string statusLine_;
+    bool demoV3_ = false;
+    int demoStage_ = 0;
+    int drawerForce_ = -1;
+    double demoStarted_ = 0.0;
+    char scanQuery_[64] = {};
+    char msgQuery_[64] = {};
+    int scanView_ = 0;  // 0 current, 1 master, 2 past
+    int scanSort_ = 0;
+    int scanSession_ = 0;
+    std::string scanCategory_ = "All";
+    std::string msgProtocol_ = "All";
 };
 
 }  // namespace nesdr

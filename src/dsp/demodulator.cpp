@@ -91,8 +91,24 @@ void Demodulator::rebuild() {
         deemph_.configure(ifRate_, 0.0);
     }
 
+    const float lpfCut = std::min(0.45f, 15000.0f / static_cast<float>(ifRate_));
+    mpxLpf_.setTaps(designLowpass(127, lpfCut));
+    mpxLpf_.reset();
+    hiCut_.configure(kAudioRate);
+    nr_.configure(kAudioRate);
+    softSql_.configure(kAudioRate);
+    softSql_.setThresholdDb(cfg_.squelchDb);
+    softSql_.setEnabled(cfg_.squelchEnabled);
+    blanker_.reset();
+
     resampler_.configure(ifRate_, kAudioRate);
     setVfoOffset(vfoOffset_);
+}
+
+void Demodulator::setClean(const CleanConfig& cfg) {
+    clean_ = cfg;
+    nr_.setMode(clean_.autoClean ? clean_.nr : NrMode::Off);
+    softSql_.setEnabled(cfg_.squelchEnabled && clean_.autoClean && clean_.softSquelch);
 }
 
 float Demodulator::demodSample(Complex x) {
@@ -123,9 +139,15 @@ size_t Demodulator::process(const Complex* iq, size_t n, float* audioOut, size_t
     if (n == 0 || audioCap == 0) {
         return 0;
     }
+    const Complex* src = iq;
+    if (clean_.autoClean && clean_.noiseBlanker) {
+        blanked_.assign(iq, iq + n);
+        blanker_.process(blanked_.data(), n);
+        src = blanked_.data();
+    }
     mixed_.resize(n);
     for (size_t i = 0; i < n; ++i) {
-        mixed_[i] = nco_.mix(iq[i]);
+        mixed_[i] = nco_.mix(src[i]);
     }
 
     decimated_.resize(n);
@@ -147,11 +169,27 @@ size_t Demodulator::process(const Complex* iq, size_t n, float* audioOut, size_t
     for (size_t i = 0; i < nd; ++i) {
         const float raw = demodSample(filtered_[i]);
         mpx_[i] = raw;
-        demod_[i] = (cfg_.mode == DemodMode::WFM) ? deemph_.process(raw) : raw;
+        float audio = (cfg_.mode == DemodMode::WFM) ? deemph_.process(raw) : raw;
+        if (cfg_.mode == DemodMode::WFM && clean_.autoClean && clean_.mpxLowpass) {
+            audio = mpxLpf_.process(audio);
+        }
+        demod_[i] = audio;
     }
 
     resampled_.resize(audioCap);
     const size_t na = resampler_.process(demod_.data(), nd, resampled_.data(), audioCap);
+    decoderAudio_.assign(resampled_.begin(), resampled_.begin() + static_cast<std::ptrdiff_t>(na));
+    const bool cleaning = clean_.autoClean;
+    float hiCut = clean_.manualHiCutHz;
+    if (cleaning && clean_.adaptiveHiCut) hiCut = adaptiveHiCutHz(snrDb_, cfg_.mode);
+    hiCut_.setCutoff(hiCut);
+    nr_.setMode(cleaning ? clean_.nr : NrMode::Off);
+    for (size_t i = 0; i < na; ++i) {
+        float s = resampled_[i];
+        if (cleaning && clean_.adaptiveHiCut) s = hiCut_.process(s);
+        resampled_[i] = s;
+    }
+    if (cleaning) nr_.process(resampled_.data(), na, snrDb_);
     for (size_t i = 0; i < na; ++i) {
         float s = agc_.process(resampled_[i]);
         if (cfg_.mute) {
@@ -161,7 +199,19 @@ size_t Demodulator::process(const Complex* iq, size_t n, float* audioOut, size_t
         }
         audioOut[i] = s;
     }
-    squelch_.apply(audioOut, na);
+    if (cleaning && clean_.softSquelch && cfg_.squelchEnabled) {
+        softSql_.setThresholdDb(cfg_.squelchDb);
+        softSql_.update(signalDb_);
+        softSql_.apply(audioOut, na);
+    } else {
+        squelch_.apply(audioOut, na);
+    }
+    cleanStatus_.ifHz = cfg_.bandwidthHz;
+    cleanStatus_.hiCutHz = hiCut;
+    cleanStatus_.nr = cleaning ? clean_.nr : NrMode::Off;
+    cleanStatus_.blanker = cleaning && clean_.noiseBlanker;
+    cleanStatus_.softSquelch = cleaning && clean_.softSquelch;
+    cleanStatus_.badge = cleaning ? cleanBadge(cleanStatus_) : "Clean: off";
     return na;
 }
 

@@ -17,6 +17,9 @@ int main() {
     test_snr();
     test_bands();
     test_session();
+    test_decoders();
+    test_scan();
+    test_cleanup();
 
     std::cout << "Checks: " << g_checks << "  Failures: " << g_failures << "\n";
     return g_failures == 0 ? 0 : 1;

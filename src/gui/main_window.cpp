@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -105,6 +106,10 @@ bool MainWindow::init() {
     drawerHeight_ = session_.drawerHeight;
     sidebarWidth_ = session_.sidebarWidth;
     std::snprintf(recPath_, sizeof(recPath_), "%s", session_.recordingsPath.c_str());
+    if (demoV3_) {
+        session_.windowW = 1440;
+        session_.windowH = 900;
+    }
 
     window_ = glfwCreateWindow(session_.windowW > 800 ? session_.windowW : 1440,
                                session_.windowH > 600 ? session_.windowH : 900,
@@ -126,6 +131,14 @@ bool MainWindow::init() {
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
+    if (demoV3_) {
+        session_.windowW = 1440;
+        session_.windowH = 900;
+        session_.drawerOpen = true;
+        session_.drawerTab = 0;
+        session_.sidebarTab = 0;
+        radio_.setSourceKind(SourceKind::Simulated);
+    }
     radio_.applySettings(session_);
     radio_.setRecordingsPath(session_.recordingsPath);
     if (!radio_.start()) {
@@ -156,6 +169,16 @@ bool MainWindow::init() {
     }
 
     audio_.start(-1, [this](float* out, size_t n) { return radio_.pullAudio(out, n); });
+    if (demoV3_) {
+        radio_.setSourceKind(SourceKind::Simulated);
+        drawerOpen_ = true;
+        drawerTab_ = 0;
+        drawerHeight_ = 400.0f;
+        sidebarWidth_ = 400.0f;
+        sidebarTab_ = 0;
+        radio_.startDemoAutomation();
+        demoStage_ = 1;
+    }
     view_.dbMin = radio_.spectrumConfig().dbMin;
     view_.dbMax = radio_.spectrumConfig().dbMax;
     view_.peakHold = radio_.spectrumConfig().peakHold;
@@ -241,6 +264,8 @@ void MainWindow::saveBookmark() {
 void MainWindow::frame() {
     radio_.tickScanner();
     radio_.tickSeekScan();
+    radio_.tickAutomation();
+    tickDemo();
 
     if (!ImGui::GetIO().WantTextInput) {
         if (ImGui::IsKeyPressed(ImGuiKey_Space)) {
@@ -267,6 +292,7 @@ void MainWindow::frame() {
 
     if (fontUi_) ImGui::PushFont(fontUi_);
     drawCockpit();
+    drawScanBar();
 
     const float statusH = 30.0f;
     const float drawerH = drawerOpen_ ? drawerHeight_ : 0.0f;
@@ -386,7 +412,7 @@ void MainWindow::drawSmeter(float signalDb, bool open) {
 }
 
 void MainWindow::drawCockpit() {
-    ImGui::BeginChild("cockpit", ImVec2(0, 168), true);
+    ImGui::BeginChild("cockpit", ImVec2(0, 196), true);
     drawVfo();
     ImGui::SameLine(0, 24);
     ImGui::BeginGroup();
@@ -425,6 +451,14 @@ void MainWindow::drawCockpit() {
     if (ImGui::SliderFloat("SQL", &cfg.squelchDb, -100.0f, -10.0f, "%.0f")) radio_.setDemod(cfg);
     ImGui::SameLine();
     drawSmeter(radio_.signalDb(), radio_.squelchOpen());
+    bool cleanOn = radio_.clean().autoClean;
+    if (ImGui::Checkbox("Auto Clean", &cleanOn)) {
+        auto c = radio_.clean();
+        c.autoClean = cleanOn;
+        radio_.setClean(c);
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted(radio_.cleanStatus().badge.c_str());
     ImGui::EndChild();
 }
 
@@ -491,6 +525,33 @@ void MainWindow::drawBasic() {
         if (on) ImGui::PopStyleColor();
     }
 
+    if (ImGui::Button("Scan All Bands", ImVec2(-1, 0))) {
+        radio_.startAllBandScan();
+        drawerOpen_ = true;
+        drawerTab_ = 0;
+        scanView_ = 0;
+    }
+    if (ImGui::Button("Full Spectrum (HF to L-band)", ImVec2(-1, 0))) {
+        radio_.startFullSpectrumScan();
+        drawerOpen_ = true;
+        drawerTab_ = 0;
+    }
+    bool watch = radio_.continuousWatch();
+    if (ImGui::Checkbox("Continuous Watch / Auto-Rescan", &watch)) radio_.setContinuousWatch(watch);
+    if (ImGui::Button("Hunt Digital Signals", ImVec2(-1, 0))) {
+        radio_.startDigitalHunt();
+        drawerOpen_ = true;
+        drawerTab_ = 3;
+    }
+    bool cleanBasic = radio_.clean().autoClean;
+    if (ImGui::Checkbox("Auto Clean##basic", &cleanBasic)) {
+        auto c = radio_.clean();
+        c.autoClean = cleanBasic;
+        radio_.setClean(c);
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted(radio_.cleanStatus().badge.c_str());
+
     auto bands = bandPlansFor(radio_.region());
     std::vector<const char*> names;
     names.reserve(bands.size());
@@ -522,7 +583,8 @@ void MainWindow::drawBasic() {
     ImGui::SameLine();
     if (ImGui::Button("Seek +", ImVec2(90, 0))) radio_.startSeek(1);
     ImGui::SameLine();
-    if (ImGui::Button("Scan Band", ImVec2(110, 0))) {
+    if (ImGui::Button("Scan Band", ImVec2(-1, 0))) {
+        radio_.stopAutomation();
         radio_.startBandScan();
         drawerOpen_ = true;
         drawerTab_ = 0;
@@ -627,7 +689,38 @@ void MainWindow::drawAdvanced() {
     if (ImGui::Checkbox("Offset tuning", &offset)) radio_.setOffsetTuning(offset);
 
     ImGui::Separator();
+    ImGui::TextUnformatted("Decoders");
+    auto tog = radio_.decoderToggles();
+    if (ImGui::Checkbox("Auto-Detect & Decode", &tog.autoDetect)) radio_.setDecoderToggles(tog);
+    if (ImGui::Checkbox("RDS", &tog.rds)) radio_.setDecoderToggles(tog);
+    ImGui::SameLine();
+    if (ImGui::Checkbox("CW", &tog.cw)) radio_.setDecoderToggles(tog);
+    ImGui::SameLine();
+    if (ImGui::Checkbox("APRS", &tog.aprs)) radio_.setDecoderToggles(tog);
+    if (ImGui::Checkbox("POCSAG", &tog.pocsag)) radio_.setDecoderToggles(tog);
+    ImGui::SameLine();
+    if (ImGui::Checkbox("RTTY", &tog.rtty)) radio_.setDecoderToggles(tog);
+    ImGui::SameLine();
+    if (ImGui::Checkbox("ADS-B", &tog.adsb)) radio_.setDecoderToggles(tog);
+
+    ImGui::Separator();
     ImGui::TextUnformatted("Demod / DSP");
+    auto clean = radio_.clean();
+    if (ImGui::Checkbox("Auto Clean##adv", &clean.autoClean)) radio_.setClean(clean);
+    if (ImGui::Checkbox("IQ noise blanker", &clean.noiseBlanker)) radio_.setClean(clean);
+    if (ImGui::Checkbox("Adaptive IF", &clean.adaptiveIf)) radio_.setClean(clean);
+    if (ImGui::Checkbox("WFM 15 kHz MPX low-pass", &clean.mpxLowpass)) radio_.setClean(clean);
+    if (ImGui::Checkbox("Adaptive hi-cut", &clean.adaptiveHiCut)) radio_.setClean(clean);
+    if (ImGui::Checkbox("Soft squelch", &clean.softSquelch)) radio_.setClean(clean);
+    if (ImGui::Checkbox("Auto AFC", &clean.autoAfc)) radio_.setClean(clean);
+    if (ImGui::Checkbox("ADC clip-guard", &clean.clipGuard)) radio_.setClean(clean);
+    int nr = static_cast<int>(clean.nr);
+    if (ImGui::Combo("Audio NR", &nr, "Off\0Auto\0Light\0Medium\0Strong\0")) {
+        clean.nr = static_cast<NrMode>(nr);
+        radio_.setClean(clean);
+    }
+    if (ImGui::SliderFloat("Manual hi-cut Hz", &clean.manualHiCutHz, 2500.0f, 16000.0f, "%.0f")) radio_.setClean(clean);
+    if (ImGui::SliderFloat("Manual IF Hz (0 = auto)", &clean.manualIfHz, 0.0f, 220000.0f, "%.0f")) radio_.setClean(clean);
     auto cfg = radio_.demod();
     ImGui::TextUnformatted("Bandwidth Hz");
     if (ImGui::SliderFloat("##bw", &cfg.bandwidthHz, 200.0f, 250000.0f, "%.0f")) radio_.setDemod(cfg);
@@ -730,63 +823,116 @@ void MainWindow::drawAdvanced() {
 
 void MainWindow::drawDrawer() {
     if (ImGui::BeginTabBar("drawer_tabs")) {
-        ImGuiTabItemFlags scanFlags = (!drawerPicked_ && drawerTab_ == 0) ? ImGuiTabItemFlags_SetSelected : 0;
-        ImGuiTabItemFlags bookFlags = (!drawerPicked_ && drawerTab_ == 1) ? ImGuiTabItemFlags_SetSelected : 0;
-        ImGuiTabItemFlags recFlags = (!drawerPicked_ && drawerTab_ == 2) ? ImGuiTabItemFlags_SetSelected : 0;
-        if (ImGui::BeginTabItem("Scan Results", nullptr, scanFlags)) {
+        const int wantTab = drawerForce_ >= 0 ? drawerForce_ : drawerTab_;
+        const bool forceTab = drawerForce_ >= 0 || !drawerPicked_;
+        ImGuiTabItemFlags scanFlags = (forceTab && wantTab == 0) ? ImGuiTabItemFlags_SetSelected : 0;
+        ImGuiTabItemFlags bookFlags = (forceTab && wantTab == 1) ? ImGuiTabItemFlags_SetSelected : 0;
+        ImGuiTabItemFlags recFlags = (forceTab && wantTab == 2) ? ImGuiTabItemFlags_SetSelected : 0;
+        if (ImGui::BeginTabItem("Scan History", nullptr, scanFlags)) {
             drawerTab_ = 0;
             drawerPicked_ = true;
-            auto hits = radio_.scanResults();
-            if (ImGui::Button("Bookmark All Found")) {
-                const char* group = "Scan";
-                if (const BandPlan* b = findBandPlan(radio_.activeBandId())) group = b->name.c_str();
-                for (const auto& h : hits) {
-                    Bookmark bm;
-                    bm.frequencyHz = h.frequencyHz;
-                    bm.mode = h.mode;
-                    bm.bandwidthHz = defaultBandwidth(h.mode);
-                    bm.group = group;
-                    bm.name = h.rdsPs.empty() ? formatFrequency(h.frequencyHz) : h.rdsPs;
-                    radio_.bookmarks().add(bm);
-                }
-                radio_.bookmarks().save(bookmarksPath());
+            if (ImGui::RadioButton("Current Scan", scanView_ == 0)) scanView_ = 0;
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Master Log (All Scans)", scanView_ == 1)) scanView_ = 1;
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Past Sessions", scanView_ == 2)) scanView_ = 2;
+            const char* sorts[] = {"Signal Strength", "Content Category", "Frequency / Wavelength", "Band", "Hit Count",
+                                   "Most Recent"};
+            ImGui::SetNextItemWidth(180);
+            ImGui::Combo("Sort", &scanSort_, sorts, 6);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(180);
+            ImGui::InputText("Search", scanQuery_, sizeof(scanQuery_));
+            const char* cats[] = {"All",          "Broadcast FM", "Voice",         "Aviation",     "Marine",
+                                  "Weather",      "Morse / CW",   "APRS / Packet", "POCSAG Pager", "ADS-B Aircraft",
+                                  "RTTY / Digital", "ISM / Telemetry", "Unknown"};
+            for (int i = 0; i < 13; ++i) {
+                if (i) ImGui::SameLine();
+                const bool on = scanCategory_ == cats[i];
+                if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
+                if (ImGui::SmallButton(cats[i])) scanCategory_ = cats[i];
+                if (on) ImGui::PopStyleColor();
             }
-            if (ImGui::BeginTable("scan", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
+            std::vector<ScanSignal> rows;
+            if (scanView_ == 0) rows = radio_.currentScanSignals();
+            else if (scanView_ == 1) rows = radio_.scanHistory().master();
+            else {
+                auto sessions = radio_.scanHistory().sessions();
+                if (!sessions.empty()) {
+                    scanSession_ = std::clamp(scanSession_, 0, static_cast<int>(sessions.size()) - 1);
+                    ImGui::SetNextItemWidth(260);
+                    if (ImGui::BeginCombo("Session", sessions[static_cast<size_t>(scanSession_)].started.c_str())) {
+                        for (int i = 0; i < static_cast<int>(sessions.size()); ++i) {
+                            if (ImGui::Selectable(sessions[static_cast<size_t>(i)].started.c_str(), i == scanSession_))
+                                scanSession_ = i;
+                        }
+                        ImGui::EndCombo();
+                    }
+                    rows = sessions[static_cast<size_t>(scanSession_)].signals;
+                }
+            }
+            rows = ScanHistoryStore::filtered(rows, scanCategory_, scanQuery_);
+            rows = ScanHistoryStore::sorted(std::move(rows), static_cast<ScanSort>(scanSort_));
+            if (ImGui::Button("Export CSV")) {
+                ScanHistoryStore::exportCsv(radio_.scanHistory().directory() / "scan-export.csv", rows);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Export JSON")) {
+                ScanHistoryStore::exportJson(radio_.scanHistory().directory() / "scan-export.json", rows);
+            }
+            ImGui::SameLine();
+            ImGui::Text("%d signals", static_cast<int>(rows.size()));
+            if (ImGui::BeginTable("scanhist", 9, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
                 ImGui::TableSetupColumn("MHz");
+                ImGui::TableSetupColumn("Wave");
+                ImGui::TableSetupColumn("Band");
+                ImGui::TableSetupColumn("Content");
+                ImGui::TableSetupColumn("dBFS");
+                ImGui::TableSetupColumn("S");
                 ImGui::TableSetupColumn("SNR");
-                ImGui::TableSetupColumn("RDS");
-                ImGui::TableSetupColumn("Listen");
-                ImGui::TableSetupColumn("*");
+                ImGui::TableSetupColumn("Hits");
+                ImGui::TableSetupColumn("Actions");
                 ImGui::TableHeadersRow();
-                for (int i = 0; i < static_cast<int>(hits.size()); ++i) {
-                    const auto& h = hits[static_cast<size_t>(i)];
+                for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+                    const auto& h = rows[static_cast<size_t>(i)];
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
                     ImGui::Text("%.4f", h.frequencyHz / 1e6);
                     ImGui::TableNextColumn();
-                    ImGui::ProgressBar(std::clamp(h.snrDb / 40.0f, 0.0f, 1.0f), ImVec2(-1, 0), "");
-                    ImGui::SameLine();
-                    ImGui::Text("%.0f", h.snrDb);
+                    ImGui::TextUnformatted(h.wavelength.c_str());
                     ImGui::TableNextColumn();
-                    ImGui::TextUnformatted(h.rdsPs.c_str());
+                    ImGui::TextUnformatted(h.bandName.c_str());
                     ImGui::TableNextColumn();
-                    ImGui::PushID(i);
-                    if (ImGui::SmallButton("Audition")) {
-                        auto cfg = radio_.demod();
-                        cfg.mode = h.mode;
-                        radio_.setDemod(cfg);
-                        radio_.setVfo(h.frequencyHz, true);
+                    ImGui::TextUnformatted(h.category.c_str());
+                    if (!h.decoded.empty()) {
+                        std::string one = h.decoded;
+                        if (one.size() > 46) one = one.substr(0, 46) + "...";
+                        ImGui::TextUnformatted(one.c_str());
                     }
                     ImGui::TableNextColumn();
+                    ImGui::Text("%.1f", h.peakDbfs);
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(h.sUnit.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%.0f", h.snrDb);
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%d", h.hitCount);
+                    ImGui::TableNextColumn();
+                    ImGui::PushID(i);
+                    if (ImGui::SmallButton("Tune")) radio_.tuneSignal(h);
+                    ImGui::SameLine();
                     if (ImGui::SmallButton("*")) {
                         Bookmark bm;
-                        bm.name = h.rdsPs.empty() ? formatFrequency(h.frequencyHz) : h.rdsPs;
+                        bm.name = h.channelName.empty() ? h.wavelength : h.channelName;
                         bm.frequencyHz = h.frequencyHz;
                         bm.mode = h.mode;
-                        bm.bandwidthHz = defaultBandwidth(h.mode);
+                        bm.bandwidthHz = h.bandwidthHz;
+                        bm.group = h.category;
                         radio_.bookmarks().add(bm);
                         radio_.bookmarks().save(bookmarksPath());
                     }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Lock")) radio_.addLockout(h.frequencyHz);
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
@@ -903,7 +1049,117 @@ void MainWindow::drawDrawer() {
             }
             ImGui::EndTabItem();
         }
+        ImGuiTabItemFlags msgFlags = (forceTab && wantTab == 3) ? ImGuiTabItemFlags_SetSelected : 0;
+        if (ImGui::BeginTabItem("Messages / Decoders", nullptr, msgFlags)) {
+            drawerTab_ = 3;
+            drawerPicked_ = true;
+            ImGui::SetNextItemWidth(180);
+            ImGui::InputText("Search messages", msgQuery_, sizeof(msgQuery_));
+            const char* protos[] = {"All", "RDS", "CW", "APRS", "POCSAG", "RTTY", "ADS-B"};
+            for (int i = 0; i < 7; ++i) {
+                ImGui::SameLine();
+                const bool on = msgProtocol_ == protos[i];
+                if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
+                if (ImGui::SmallButton(protos[i])) msgProtocol_ = protos[i];
+                if (on) ImGui::PopStyleColor();
+            }
+            auto msgs = radio_.decodedMessages();
+            if (ImGui::Button("Export Messages")) {
+                std::vector<ScanSignal> dummy;
+                (void)dummy;
+                std::ofstream out(radio_.scanHistory().directory() / "messages-export.txt");
+                for (const auto& m : msgs) {
+                    out << m.timestamp << "  " << m.protocol << "  " << m.frequencyHz / 1e6 << "  " << m.text << "\n";
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Clear")) radio_.clearDecodedMessages();
+            if (ImGui::BeginTable("msgs", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
+                ImGui::TableSetupColumn("Time");
+                ImGui::TableSetupColumn("MHz");
+                ImGui::TableSetupColumn("Protocol");
+                ImGui::TableSetupColumn("SNR");
+                ImGui::TableSetupColumn("Message");
+                ImGui::TableSetupColumn("Tune");
+                ImGui::TableHeadersRow();
+                const std::string q = msgQuery_;
+                for (int i = static_cast<int>(msgs.size()) - 1; i >= 0; --i) {
+                    const auto& m = msgs[static_cast<size_t>(i)];
+                    if (msgProtocol_ != "All" && m.protocol != msgProtocol_) continue;
+                    if (!q.empty() && m.text.find(q) == std::string::npos && m.protocol.find(q) == std::string::npos)
+                        continue;
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(m.timestamp.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%.4f", m.frequencyHz / 1e6);
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(m.protocol.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%.0f dB  %.1f dBFS", m.snrDb, m.strengthDb);
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(m.text.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::PushID(i);
+                    if (ImGui::SmallButton("Tune")) radio_.setVfo(m.frequencyHz, true);
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
+        if (drawerForce_ >= 0) {
+            drawerTab_ = drawerForce_;
+            drawerPicked_ = true;
+            drawerForce_ = -1;
+        }
+    }
+}
+
+void MainWindow::drawScanBar() {
+    if (!radio_.automationActive() && !radio_.automationPaused() && radio_.automationKind().empty()) return;
+    ImGui::BeginChild("scanbar", ImVec2(0, 36), true);
+    const char* phase = radio_.automationActive() ? radio_.automationKind().c_str() : "Scan complete";
+    ImGui::Text("%s  |  %s  |  %.4f MHz  %s  |  hits %d  |  msgs %d", phase,
+                radio_.automationBand().c_str(), radio_.vfoHz() / 1e6, radio_.automationWavelength().c_str(),
+                radio_.automationHits(), static_cast<int>(radio_.decodedMessages().size()));
+    ImGui::SameLine();
+    ImGui::ProgressBar(radio_.automationProgress(), ImVec2(140, 0));
+    if (radio_.automationActive() || radio_.automationPaused()) {
+        ImGui::SameLine();
+        if (radio_.automationPaused()) {
+            if (ImGui::SmallButton("Resume")) radio_.resumeAutomation();
+        } else if (ImGui::SmallButton("Pause")) {
+            radio_.pauseAutomation();
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Stop")) radio_.stopAutomation();
+    }
+    ImGui::EndChild();
+}
+
+void MainWindow::tickDemo() {
+    if (!demoV3_) return;
+    namespace fs = std::filesystem;
+    if (demoStage_ == 1 && !radio_.automationActive()) {
+        scanView_ = 1;
+        scanSort_ = 0;
+        drawerTab_ = 0;
+        drawerForce_ = 0;
+        drawerPicked_ = false;
+        drawerOpen_ = true;
+        std::ofstream("/tmp/nesdr-v3-scan-ready") << "ready\n";
+        demoStage_ = 2;
+    }
+    if (demoStage_ == 2 && fs::exists("/tmp/nesdr-v3-show-decoders")) {
+        radio_.retainLatestDecodedMessages();
+        drawerTab_ = 3;
+        drawerForce_ = 3;
+        drawerPicked_ = false;
+        drawerOpen_ = true;
+        std::ofstream("/tmp/nesdr-v3-decoders-ready") << "ready\n";
+        demoStage_ = 3;
     }
 }
 

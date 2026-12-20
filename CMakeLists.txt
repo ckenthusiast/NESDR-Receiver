@@ -70,6 +70,17 @@ set(NESDR_CORE_SOURCES
   src/dsp/spectrum.cpp
   src/dsp/signal_gen.cpp
   src/dsp/rds.cpp
+  src/decode/messages.cpp
+  src/decode/cw_decoder.cpp
+  src/decode/aprs_decoder.cpp
+  src/decode/pocsag_decoder.cpp
+  src/decode/rtty_decoder.cpp
+  src/decode/adsb_decoder.cpp
+  src/decode/decoder_hub.cpp
+  src/dsp/cleanup.cpp
+  src/scanner/signal_class.cpp
+  src/scanner/scan_history.cpp
+  src/scanner/band_sweep.cpp
   src/radio/band_plan.cpp
   src/scanner/snr_detect.cpp
   src/scanner/seek_scan.cpp
@@ -231,6 +242,9 @@ if(NESDR_BUILD_TESTS)
     tests/test_snr.cpp
     tests/test_bands.cpp
     tests/test_session.cpp
+    tests/test_decoders.cpp
+    tests/test_scan.cpp
+    tests/test_cleanup.cpp
     tests/test_main.cpp
   )
   add_executable(nesdr_tests ${NESDR_TEST_SOURCES})
