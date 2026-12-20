@@ -161,10 +161,24 @@ bool MainWindow::init() {
     civilian_.load();
     radio_.applySettings(session_);
     radio_.setRecordingsPath(session_.recordingsPath);
+    quickList_.setPath(configDir() / "quick_list.json");
+    if (!quickList_.load()) {
+        quickList_.importSavedScans(configDir() / "dab_scan.json", configDir() / "dvbt_channels.json");
+    }
     drivers_.refresh();
-    if (sdrDriverHeld() || drivers_.switching()) {
+    const bool startInDvbt = sidebarTab_ == 4 && tvMode_ == 0;
+    if (startInDvbt) {
         radio_.setHotplugPaused(true);
         radio_.releaseHardware();
+    } else if (sdrDriverHeld() || drivers_.switching()) {
+        // SDR/DAB startup: if the DVB kernel driver auto-bound the dongle, detach it in-process.
+        radio_.setHotplugPaused(true);
+        radio_.releaseHardware();
+        drivers_.switchToSdr();
+        drivers_.waitUntilIdle(2000);
+        drivers_.refresh();
+        radio_.setHotplugPaused(false);
+        radio_.autoConnect();
     } else {
         radio_.autoConnect();
     }
@@ -324,50 +338,83 @@ void MainWindow::saveBookmark() {
 void MainWindow::finishSdrSwitch() {
     if (!sdrSwitchPending_ || drivers_.switching()) return;
     sdrSwitchPending_ = false;
-    radio_.setHotplugPaused(false);
-    radio_.autoConnect();
+    drivers_.refresh();
+    radio_.setHotplugPaused(watchingDvbt());
+    if (!watchingDvbt()) radio_.autoConnect();
     sourceIndex_ = radio_.sourceKind() == SourceKind::IqFile ? 1 : 0;
     if (dab_.active() && radio_.hardwareConnected()) {
         dab_.leave();
         dab_.enter();
     }
+    if (sidebarTab_ == 4 && tvMode_ == 1 && radio_.hardwareConnected()) {
+        analog_.leave();
+        analog_.enter();
+    }
+    applyPendingQuickTune();
 }
 
-void MainWindow::requestSdrDriver(bool allowPrompt) {
+void MainWindow::requestSdrDriver() {
     if (drivers_.switching()) return;
+    dvbt_.leave();
+    analog_.leave();
     radio_.releaseHardware();
     radio_.setHotplugPaused(true);
     sourceIndex_ = 0;
-    drivers_.refreshHelper();
-    drivers_.switchToSdr(allowPrompt);
+    drivers_.switchToSdr();
     sdrSwitchPending_ = true;
 }
 
+void MainWindow::requestDvbDriver() {
+    if (drivers_.switching()) return;
+    dab_.leave();
+    dabTabEntered_ = false;
+    analog_.leave();
+    radio_.releaseHardware();
+    radio_.setHotplugPaused(true);
+    sourceIndex_ = 0;
+    drivers_.switchToDvb();
+    dvbtSwitchPending_ = true;
+}
+
+bool MainWindow::watchingDvbt() const { return sidebarTab_ == 4 && tvMode_ == 0; }
+
 bool MainWindow::sdrDriverHeld() const {
-    return drivers_.dvbtMode() || drivers_.moduleLoaded() || drivers_.frontendPresent();
+    if (watchingDvbt()) return drivers_.frontendPresent() || drivers_.dvbtMode();
+    return drivers_.frontendPresent() || (!radio_.hardwareConnected() && drivers_.kernelDriverActive());
 }
 
 void MainWindow::drawDriverNotice() {
     if (sidebarTab_ != 0 && sidebarTab_ != 2) return;
-    if (!drivers_.dvbtMode() && !drivers_.moduleLoaded()) return;
+    if (!sdrDriverHeld() && !drivers_.switching()) return;
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));
-    ImGui::TextWrapped("DVB-T driver is currently active — click Switch to SDR Driver to use Radio/DAB");
+    ImGui::TextWrapped("%s", drivers_.switching() ? "Switching the NESDR to SDR…"
+                                                  : "DVB-T driver is currently active — switching back to SDR");
     ImGui::PopStyleColor();
-    if (!drivers_.switching() && ImGui::Button("Switch to SDR Driver")) requestSdrDriver(true);
-    if (drivers_.switching()) ImGui::TextUnformatted("Switching driver to SDR…");
+    if (!drivers_.switching() && ImGui::Button("Switch to SDR")) requestSdrDriver();
     ImGui::Separator();
 }
 
 void MainWindow::tick() {
     tickTv();
     finishSdrSwitch();
-    const bool driverHeld = sdrDriverHeld() || drivers_.switching();
-    radio_.setHotplugPaused(driverHeld);
+    logQuickListFinds();
+    applyPendingQuickTune();
+    drivers_.refresh();
+    // While the user is watching or scanning DVB-T, leave dvb_usb_rtl28xxu attached.
+    if (watchingDvbt() || drivers_.switching() || sdrSwitchPending_ || dvbtSwitchPending_) {
+        radio_.setHotplugPaused(true);
+        return;
+    }
+    // A freshly plugged dongle is often claimed by dvb_usb_rtl28xxu. Detach it
+    // in-process so SDR/DAB can open the device.
+    if (sdrDriverHeld()) {
+        requestSdrDriver();
+        return;
+    }
+    radio_.setHotplugPaused(false);
     // IQ replay is left alone.
     if (demoV3_ || demoV4_ || demoV5_ || demoV6_) return;
     if (radio_.sourceKind() == SourceKind::IqFile) return;
-    // rtlsdr_get_device_count() still reports the dongle while dvb_usb_rtl28xxu owns it.
-    if (driverHeld) return;
 
     const auto action = radio_.pollHotplug();
     if (action == RadioEngine::HotplugAction::Connected) {
@@ -424,19 +471,23 @@ void MainWindow::frame() {
     drawScanBar();
 
     const bool dedicated = sidebarTab_ == 2 || sidebarTab_ == 3 || sidebarTab_ == 4;
-    const bool showSdrReturn = sdrDriverHeld() && !drivers_.passwordlessHelperReady() &&
-                               (sidebarTab_ != 4 || !drivers_.frontendPresent());
+    const bool showSdrReturn = !watchingDvbt() && (sdrDriverHeld() || drivers_.switching());
     const float statusH = showSdrReturn ? 56.0f : 30.0f;
     const float drawerH = (!dedicated && drawerOpen_) ? drawerHeight_ : 0.0f;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float bodyH = std::max(180.0f, avail.y - statusH - drawerH - ((!dedicated && drawerOpen_) ? 8.0f : 0.0f));
     sidebarWidth_ = std::clamp(sidebarWidth_, 300.0f, 560.0f);
 
+    const float quickW = 280.0f;
     if (dedicated) {
-        ImGui::BeginChild("dedicated", ImVec2(avail.x, bodyH), true);
+        ImGui::BeginChild("dedicated", ImVec2(std::max(320.0f, avail.x - quickW - 8.0f), bodyH), true);
         if (sidebarTab_ == 2) drawDabTab();
         else if (sidebarTab_ == 3) drawCivilianTab();
         else drawTvTab();
+        ImGui::EndChild();
+        ImGui::SameLine();
+        ImGui::BeginChild("quicklist", ImVec2(quickW, bodyH), true);
+        drawQuickList();
         ImGui::EndChild();
     } else {
         ImGui::BeginChild("spectrum", ImVec2(avail.x - sidebarWidth_ - 8.0f, bodyH), true);
@@ -690,7 +741,8 @@ void MainWindow::setMainTab(int tab) {
 
 void MainWindow::enterDabTab() {
     if (dabTabEntered_ && dab_.active()) return;
-    if (!sdrDriverHeld() && !drivers_.switching() && !radio_.hardwareConnected()) radio_.autoConnect();
+    if (sdrDriverHeld() && !drivers_.switching()) requestSdrDriver();
+    else if (!drivers_.switching() && !radio_.hardwareConnected()) radio_.autoConnect();
     dab_.enter();
     dabTabEntered_ = true;
 }
@@ -701,8 +753,15 @@ void MainWindow::leaveDabTab() {
 }
 
 void MainWindow::drawSidebar() {
+    const float quickH = 240.0f;
+    ImGui::BeginChild("sidebar_main", ImVec2(0, -quickH), false);
     if (sidebarTab_ == 1) drawAdvanced();
     else drawBasic();
+    ImGui::EndChild();
+    ImGui::Separator();
+    ImGui::BeginChild("sidebar_quick", ImVec2(0, 0), false);
+    drawQuickList();
+    ImGui::EndChild();
 }
 
 void MainWindow::drawBasic() {
@@ -820,7 +879,8 @@ void MainWindow::drawAdvanced() {
     if (ImGui::Combo("##source", &sourceIndex_, sources, 2)) {
         if (sourceIndex_ == 0) {
             radio_.noteManualSource(SourceKind::RtlSdr);
-            if (!sdrDriverHeld() && !drivers_.switching()) radio_.autoConnect();
+            if (sdrDriverHeld() && !drivers_.switching()) requestSdrDriver();
+            else if (!drivers_.switching()) radio_.autoConnect();
         }
     }
     auto devices = radio_.devices().listRtlDevices();
@@ -1457,12 +1517,11 @@ void MainWindow::drawStatus() {
                 st.message.c_str());
     ImGui::SameLine(ImGui::GetWindowWidth() - 150);
     if (ImGui::Button(drawerOpen_ ? "Hide drawer" : "Show drawer")) drawerOpen_ = !drawerOpen_;
-    if (sdrDriverHeld() && !drivers_.passwordlessHelperReady() &&
-        (sidebarTab_ != 4 || !drivers_.frontendPresent())) {
+    if (!watchingDvbt() && (sdrDriverHeld() || drivers_.switching())) {
         if (drivers_.switching()) {
-            ImGui::TextUnformatted("Switching back to the SDR / DAB driver…");
-        } else if (ImGui::Button("Switch back to SDR / DAB Driver")) {
-            requestSdrDriver(true);
+            ImGui::TextUnformatted("Switching back to SDR / DAB…");
+        } else if (ImGui::Button("Switch back to SDR / DAB")) {
+            requestSdrDriver();
         }
     }
 }

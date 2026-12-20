@@ -30,6 +30,7 @@ struct DvbtService {
     uint16_t serviceId = 0;
     uint16_t videoPid = 0;
     uint16_t audioPid = 0;
+    int lcn = 0;
     std::string name;
     std::string provider;
     std::string multiplex;

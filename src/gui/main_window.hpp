@@ -6,11 +6,13 @@
 #include "dab/dab_engine.hpp"
 #include "gui/spectrum_view.hpp"
 #include "tv/analog_tv.hpp"
-#include "tv/driver_switcher.hpp"
+#include "tv/driver_manager.hpp"
 #include "tv/dvbt_engine.hpp"
+#include "tv/quick_list.hpp"
 #include "util/session_settings.hpp"
 
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 struct GLFWwindow;
@@ -54,9 +56,15 @@ private:
     void enterAnalogMode();
     void tickTv();
     void finishSdrSwitch();
-    void requestSdrDriver(bool allowPrompt);
+    void requestSdrDriver();
+    void requestDvbDriver();
     void drawDriverNotice();
+    void drawQuickList();
+    void logQuickListFinds();
+    void activateQuickEntry(const QuickEntry& entry);
+    void applyPendingQuickTune();
     bool sdrDriverHeld() const;
+    bool watchingDvbt() const;
     size_t pullOutputAudio(float* out, size_t n);
     void uploadTvTexture(const std::vector<uint8_t>& rgb, int width, int height, unsigned& texture, int& texW,
                          int& texH);
@@ -85,7 +93,8 @@ private:
     DabEngine dab_;
     DvbtEngine dvbt_;
     AnalogTvEngine analog_;
-    DriverSwitcher drivers_;
+    DriverManager drivers_;
+    QuickList quickList_;
     CivilianRadioDb civilian_;
     AudioEngine audio_;
     SpectrumView spectrumView_;
@@ -172,6 +181,13 @@ private:
     bool tvTabEntered_ = false;
     bool dvbtSwitchPending_ = false;
     bool sdrSwitchPending_ = false;
+    int quickFilter_ = 0;  // 0 all, 1 DAB, 2 TV
+    bool quickTunePending_ = false;
+    QuickEntry pendingQuick_{};
+    std::unordered_set<std::string> quickLogged_;
+    bool dabScanLogged_ = false;
+    bool dvbtScanLogged_ = false;
+    bool analogScanLogged_ = false;
     unsigned tvTexture_ = 0;
     int tvTexW_ = 0;
     int tvTexH_ = 0;

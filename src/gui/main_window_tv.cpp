@@ -50,13 +50,9 @@ void MainWindow::leaveTvTab() {
 void MainWindow::enterDvbtMode() {
     analog_.leave();
     drivers_.refresh();
-    const bool hardwarePath = radio_.hardwareConnected() || drivers_.frontendPresent() || drivers_.moduleLoaded();
-    if (hardwarePath && !drivers_.frontendPresent() && drivers_.passwordlessHelperReady()) {
-        radio_.releaseHardware();
-        radio_.setHotplugPaused(true);
-        sourceIndex_ = 0;
-        drivers_.switchToDvbt(false);
-        dvbtSwitchPending_ = true;
+    const bool hardwarePath = radio_.hardwareConnected() || drivers_.frontendPresent() || drivers_.donglePresent();
+    if (hardwarePath && !drivers_.frontendPresent()) {
+        requestDvbDriver();
     }
     dvbt_.enter();
     tvTabEntered_ = true;
@@ -65,10 +61,8 @@ void MainWindow::enterDvbtMode() {
 void MainWindow::leaveDvbtMode() {
     dvbt_.leave();
     dvbtSwitchPending_ = false;
-    if (drivers_.switchedByUs() || drivers_.dvbtMode() || drivers_.moduleLoaded()) {
-        // Never prompt on tab change or exit. The helper unloads silently when installed.
-        drivers_.switchToSdr(false);
-        sdrSwitchPending_ = true;
+    if (drivers_.frontendPresent() || drivers_.dvbtMode() || drivers_.kernelDriverActive()) {
+        requestSdrDriver();
     } else {
         radio_.setHotplugPaused(false);
         if (!radio_.running() && radio_.sourceKind() != SourceKind::IqFile) radio_.autoConnect();
@@ -76,7 +70,7 @@ void MainWindow::leaveDvbtMode() {
 }
 
 void MainWindow::enterAnalogMode() {
-    if (dvbt_.active() || drivers_.switchedByUs()) leaveDvbtMode();
+    if (dvbt_.active() || drivers_.frontendPresent() || drivers_.dvbtMode()) leaveDvbtMode();
     analog_.attach(&radio_);
     analog_.enter();
 }
@@ -85,8 +79,10 @@ void MainWindow::tickTv() {
     drivers_.refresh();
     if (dvbtSwitchPending_ && !drivers_.switching()) {
         dvbtSwitchPending_ = false;
+        drivers_.refresh();
         dvbt_.leave();
         dvbt_.enter();
+        applyPendingQuickTune();
     }
     finishSdrSwitch();
     if (sidebarTab_ != 4) return;
@@ -125,22 +121,14 @@ void MainWindow::drawTvTab() {
     if (tvMode_ == 0) {
         const DvbtStatus st = dvbt_.status();
         if (!drivers_.frontendPresent()) {
-            ImGui::TextWrapped("%s", radio_.devices().rtlDeviceCount() > 0 || drivers_.moduleLoaded()
+            ImGui::TextWrapped("%s", radio_.devices().rtlDeviceCount() > 0 || drivers_.donglePresent()
                                          ? "Switch to the DVB-T driver to receive Freeview SD"
                                          : "Connect NESDR SMArt v5 to receive DVB-T");
         }
         ImGui::TextWrapped("Driver  %s", drivers_.status().c_str());
-        if (drivers_.switching()) ImGui::TextUnformatted("Switching driver to DVB-T…");
-        if (!drivers_.frontendPresent() && !drivers_.passwordlessHelperReady()) {
-            if (!drivers_.switching() && ImGui::Button("Switch to DVB-T Driver (1 password prompt)")) {
-                radio_.releaseHardware();
-                radio_.setHotplugPaused(true);
-                sourceIndex_ = 0;
-                drivers_.refreshHelper();
-                drivers_.switchToDvbt(true);
-                dvbtSwitchPending_ = true;
-            }
-            ImGui::TextWrapped("One-time passwordless setup: sudo ~/Development/nesdr-smart-v5/scripts/linux/install-nesdr-linux.sh");
+        if (drivers_.switching()) ImGui::TextUnformatted("Switching to DVB-T…");
+        if (!drivers_.frontendPresent() && (radio_.devices().rtlDeviceCount() > 0 || drivers_.donglePresent())) {
+            if (!drivers_.switching() && ImGui::Button("Switch to DVB-T")) requestDvbDriver();
         }
 
         if (st.scanning) {

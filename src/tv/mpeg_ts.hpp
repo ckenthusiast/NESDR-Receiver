@@ -15,6 +15,7 @@ struct TsService {
     uint8_t videoType = 0;
     uint8_t audioType = 0;
     uint8_t serviceType = 0;
+    int lcn = 0;
     std::string name;
     std::string provider;
 };
@@ -29,6 +30,7 @@ public:
     const std::vector<TsService>& services() const { return services_; }
     bool havePat() const { return havePat_; }
     bool haveSdt() const { return haveSdt_; }
+    bool haveNit() const { return haveNit_; }
 
     static uint32_t crc32Mpeg(const uint8_t* data, size_t size);
     static std::string decodeDvbText(const uint8_t* data, size_t size);
@@ -46,6 +48,7 @@ private:
     void parsePat(const uint8_t* section, size_t size);
     void parsePmt(uint16_t pid, const uint8_t* section, size_t size);
     void parseSdt(const uint8_t* section, size_t size);
+    void parseNit(const uint8_t* section, size_t size);
     TsService& serviceForProgram(uint16_t program);
     void rebuildIndex();
 
@@ -54,6 +57,7 @@ private:
     std::vector<TsService> services_;
     bool havePat_ = false;
     bool haveSdt_ = false;
+    bool haveNit_ = false;
 };
 
 }  // namespace nesdr

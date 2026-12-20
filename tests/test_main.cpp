@@ -31,6 +31,7 @@ int main() {
     test_civilian_radio();
     test_hardware();
     test_tv();
+    test_quick_list();
 
     std::cout << "Checks: " << g_checks << "  Failures: " << g_failures << "\n";
     return g_failures == 0 ? 0 : 1;

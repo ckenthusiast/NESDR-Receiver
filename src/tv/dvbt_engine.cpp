@@ -1,5 +1,6 @@
 #include "tv/dvbt_engine.hpp"
 
+#include "tv/dvb_paths.hpp"
 #include "util/paths.hpp"
 
 #include <nlohmann/json.hpp>
@@ -82,8 +83,7 @@ void DvbtEngine::setStorePath(std::filesystem::path path) { storePath_ = std::mo
 
 bool DvbtEngine::frontendReady() const {
 #ifdef __linux__
-    std::error_code ec;
-    return std::filesystem::exists("/dev/dvb/adapter0/frontend0", ec);
+    return dvbtFrontendPresent();
 #else
     return false;
 #endif
@@ -232,7 +232,8 @@ bool DvbtEngine::popOut() {
     }
     if (pid == 0) {
         std::signal(SIGPIPE, SIG_IGN);
-        const int dvr = ::open("/dev/dvb/adapter0/dvr0", O_RDONLY | O_CLOEXEC);
+        const std::string dvrPath = dvbtDvrPath();
+        const int dvr = dvrPath.empty() ? -1 : ::open(dvrPath.c_str(), O_RDONLY | O_CLOEXEC);
         const int nullFd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
         if (dvr < 0 || nullFd < 0) _exit(127);
         if (dvr != STDIN_FILENO) dup2(dvr, STDIN_FILENO);
@@ -340,6 +341,7 @@ bool DvbtEngine::loadChannels() {
         svc.serviceId = static_cast<uint16_t>(item.value("service_id", 0));
         svc.videoPid = static_cast<uint16_t>(item.value("video_pid", 0));
         svc.audioPid = static_cast<uint16_t>(item.value("audio_pid", 0));
+        svc.lcn = item.value("lcn", 0);
         svc.name = item.value("name", "");
         svc.provider = item.value("provider", "");
         svc.multiplex = item.value("multiplex", "");
@@ -362,6 +364,7 @@ bool DvbtEngine::saveChannels() const {
                                  {"service_id", svc.serviceId},
                                  {"video_pid", svc.videoPid},
                                  {"audio_pid", svc.audioPid},
+                                 {"lcn", svc.lcn},
                                  {"name", svc.name},
                                  {"provider", svc.provider},
                                  {"multiplex", svc.multiplex}});
@@ -427,7 +430,8 @@ bool DvbtEngine::tuneHardware(const DvbtRfChannel& ch) {
     {
         std::lock_guard<std::mutex> lock(hwMu_);
         closeHardwareLocked();
-        frontendFd_ = ::open("/dev/dvb/adapter0/frontend0", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        const std::string frontendPath = dvbtFrontendPath();
+        frontendFd_ = frontendPath.empty() ? -1 : ::open(frontendPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (frontendFd_ < 0) return false;
         dtv_property props[12]{};
         dtv_property clear{};
@@ -552,7 +556,8 @@ void DvbtEngine::closeHardware() {
 
 bool DvbtEngine::collectSi(int dwellMs) {
 #ifdef __linux__
-    const int demux = ::open("/dev/dvb/adapter0/demux0", O_RDWR | O_NONBLOCK);
+    const std::string demuxPath = dvbtDemuxPath();
+    const int demux = demuxPath.empty() ? -1 : ::open(demuxPath.c_str(), O_RDWR | O_NONBLOCK);
     if (demux < 0) return false;
     dmx_pes_filter_params pes{};
     pes.pid = 0x2000;
@@ -565,7 +570,8 @@ bool DvbtEngine::collectSi(int dwellMs) {
         ::close(demux);
         return false;
     }
-    const int dvr = ::open("/dev/dvb/adapter0/dvr0", O_RDONLY | O_NONBLOCK);
+    const std::string dvrPath = dvbtDvrPath();
+    const int dvr = dvrPath.empty() ? -1 : ::open(dvrPath.c_str(), O_RDONLY | O_NONBLOCK);
     if (dvr < 0) {
         ::close(demux);
         return false;
@@ -578,7 +584,7 @@ bool DvbtEngine::collectSi(int dwellMs) {
         if (n > 0) parser.push(buf.data(), static_cast<size_t>(n));
         else if (n < 0 && errno == EOVERFLOW) continue;
         else std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        if (parser.havePat() && parser.haveSdt()) break;
+        if (parser.havePat() && parser.haveSdt() && parser.haveNit()) break;
     }
     ::close(dvr);
     ::close(demux);
@@ -599,6 +605,7 @@ bool DvbtEngine::collectSi(int dwellMs) {
         svc.serviceId = ts.programNumber;
         svc.videoPid = ts.videoPid;
         svc.audioPid = ts.audioPid;
+        svc.lcn = ts.lcn;
         svc.name = ts.name.empty() ? ("Service " + std::to_string(ts.programNumber)) : ts.name;
         svc.provider = ts.provider;
         services_.push_back(std::move(svc));
@@ -634,8 +641,10 @@ void DvbtEngine::playbackLoop() {
     int dvrFd = -1;
     {
         std::lock_guard<std::mutex> lock(hwMu_);
-        demuxFd_ = ::open("/dev/dvb/adapter0/demux0", O_RDWR | O_NONBLOCK | O_CLOEXEC);
-        dvrFd_ = ::open("/dev/dvb/adapter0/dvr0", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        const std::string demuxPath = dvbtDemuxPath();
+        const std::string dvrPath = dvbtDvrPath();
+        demuxFd_ = demuxPath.empty() ? -1 : ::open(demuxPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        dvrFd_ = dvrPath.empty() ? -1 : ::open(dvrPath.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (demuxFd_ < 0 || dvrFd_ < 0) {
             closeHardwareLocked();
             std::lock_guard<std::mutex> statusLock(mu_);

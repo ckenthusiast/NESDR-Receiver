@@ -105,7 +105,9 @@ set(NESDR_CORE_SOURCES
   src/dab/dab_bands.cpp
   src/dab/dab_engine.cpp
   src/civilian/civilian_db.cpp
-  src/tv/driver_switcher.cpp
+  src/tv/driver_manager.cpp
+  src/tv/dvb_paths.cpp
+  src/tv/quick_list.cpp
   src/tv/mpeg_ts.cpp
   src/tv/dvbt_engine.cpp
   src/tv/analog_tv.cpp
@@ -228,6 +230,7 @@ if(NESDR_BUILD_GUI)
     src/gui/main_window_dab.cpp
     src/gui/main_window_civilian.cpp
     src/gui/main_window_tv.cpp
+    src/gui/main_window_quick.cpp
     src/gui/stb_image_impl.cpp
   )
   target_include_directories(nesdr-receiver PRIVATE ${miniaudio_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
@@ -284,6 +287,7 @@ if(NESDR_BUILD_TESTS)
     tests/test_civilian_radio.cpp
     tests/test_hardware.cpp
     tests/test_tv.cpp
+    tests/test_quick_list.cpp
     tests/test_main.cpp
   )
   add_executable(nesdr_tests ${NESDR_TEST_SOURCES})

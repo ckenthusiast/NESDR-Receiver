@@ -46,6 +46,7 @@ void MpegTsParser::reset() {
     services_.clear();
     havePat_ = false;
     haveSdt_ = false;
+    haveNit_ = false;
 }
 
 void MpegTsParser::push(const uint8_t* data, size_t size) {
@@ -131,6 +132,7 @@ void MpegTsParser::finishSection(uint16_t pid, const std::vector<uint8_t>& secti
     if (crc32Mpeg(section.data(), section.size()) != 0) return;
     if (pid == 0x0000 && section[0] == 0x00) parsePat(section.data(), section.size());
     else if (pid == 0x0011 && section[0] == 0x42) parseSdt(section.data(), section.size());
+    else if (pid == 0x0010 && (section[0] == 0x40 || section[0] == 0x41)) parseNit(section.data(), section.size());
     else parsePmt(pid, section.data(), section.size());
 }
 
@@ -243,6 +245,42 @@ void MpegTsParser::parseSdt(const uint8_t* section, size_t size) {
         i = dend;
     }
     haveSdt_ = true;
+}
+
+void MpegTsParser::parseNit(const uint8_t* section, size_t size) {
+    if (size < 16) return;
+    const size_t end = size - 4;
+    const int networkLen = ((section[8] & 0x0F) << 8) | section[9];
+    size_t i = 10 + static_cast<size_t>(networkLen);
+    if (i + 2 > end) return;
+    const int loopLen = ((section[i] & 0x0F) << 8) | section[i + 1];
+    i += 2;
+    const size_t loopEnd = std::min(end, i + static_cast<size_t>(loopLen));
+    while (i + 6 <= loopEnd) {
+        const int descLen = ((section[i + 4] & 0x0F) << 8) | section[i + 5];
+        size_t d = i + 6;
+        const size_t dend = std::min(loopEnd, d + static_cast<size_t>(descLen));
+        while (d + 2 <= dend) {
+            const uint8_t tag = section[d];
+            const uint8_t len = section[d + 1];
+            if (d + 2 + len > dend) break;
+            // UK D-Book logical channel descriptor.
+            if (tag == 0x83) {
+                size_t p = d + 2;
+                const size_t pend = d + 2 + len;
+                while (p + 4 <= pend) {
+                    const uint16_t serviceId = static_cast<uint16_t>((section[p] << 8) | section[p + 1]);
+                    const int lcn = ((section[p + 2] & 0x03) << 8) | section[p + 3];
+                    auto& svc = serviceForProgram(serviceId);
+                    if (lcn > 0) svc.lcn = lcn;
+                    p += 4;
+                }
+            }
+            d += 2 + len;
+        }
+        i = dend;
+    }
+    haveNit_ = true;
 }
 
 }  // namespace nesdr

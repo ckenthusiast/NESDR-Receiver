@@ -95,8 +95,11 @@ cmake --build build -j"$(nproc)"
 
 ### Linux USB permissions and DVB driver
 
-The kernel `dvb_usb_rtl28xxu` driver claims the RTL2832U as a TV tuner. Install
-the udev rule and blacklist helper, then replug the dongle:
+The kernel `dvb_usb_rtl28xxu` driver may claim the RTL2832U as a TV tuner.
+The receiver detaches and reattaches that driver in-process with libusb, so
+SDR/DAB and DVB-T can share the dongle without `pkexec`, `sudo`, `modprobe`,
+or a password prompt. The kernel module can stay loaded. Install the udev
+rule, then replug the dongle:
 
 ```bash
 ./scripts/linux/install-nesdr-linux.sh
@@ -106,10 +109,11 @@ Manual install:
 
 ```bash
 sudo cp scripts/linux/99-nesdr-smart-v5.rules /etc/udev/rules.d/
-sudo cp scripts/linux/blacklist-dvb-usb-rtl28xxu.conf /etc/modprobe.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
-sudo modprobe -r dvb_usb_rtl28xxu || true
 ```
+
+DAB and TV scan hits are stored in the sidebar **DAB & TV Quick List**
+(`quick_list.json` in the app config directory).
 
 ## Build on Windows
 
