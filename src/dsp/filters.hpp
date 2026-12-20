@@ -116,6 +116,7 @@ public:
     void configure(double sampleRate);
     void setEnabled(bool on) { enabled_ = on; }
     bool enabled() const { return enabled_; }
+    void setSpeed(float speed);
     void reset();
     float process(float x);
 
@@ -126,6 +127,8 @@ private:
     float attack_ = 0.01f;
     float release_ = 0.001f;
     float target_ = 0.25f;
+    float speed_ = 0.5f;
+    double sampleRate_ = 48000.0;
 };
 
 class Squelch {

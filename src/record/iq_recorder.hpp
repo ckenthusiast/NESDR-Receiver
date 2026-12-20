@@ -12,6 +12,7 @@ namespace nesdr {
 class IqRecorder {
 public:
     bool start(const std::filesystem::path& dir, IqFormat format, double centerHz, double sampleRate);
+    bool startNamed(const std::filesystem::path& path, IqFormat format, double centerHz, double sampleRate);
     void stop();
     bool recording() const { return recording_; }
     void push(const Complex* iq, size_t n);

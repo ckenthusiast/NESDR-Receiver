@@ -2,12 +2,17 @@
 
 #include "bookmarks/bookmark_store.hpp"
 #include "dsp/demodulator.hpp"
+#include "dsp/rds.hpp"
 #include "dsp/spectrum.hpp"
+#include "radio/band_plan.hpp"
 #include "record/audio_player.hpp"
 #include "record/audio_recorder.hpp"
 #include "record/iq_recorder.hpp"
 #include "scanner/autotune.hpp"
 #include "scanner/scanner.hpp"
+#include "scanner/seek_scan.hpp"
+#include "scanner/snr_detect.hpp"
+#include "util/session_settings.hpp"
 #include "sdr/device_manager.hpp"
 #include "sdr/iq_file_source.hpp"
 #include "sdr/rtl_sdr_source.hpp"
@@ -110,11 +115,51 @@ public:
 
     std::string lastError() const;
 
+    bool autoConnect();
+    bool hardwareConnected() const { return hardwareConnected_; }
+
+    void setRegion(Region r);
+    Region region() const { return region_; }
+    void applyBand(const BandPlan& band);
+    const std::string& activeBandId() const { return bandId_; }
+
+    void setSeekSnrDb(float db) { seekSnrDb_ = db; }
+    float seekSnrDb() const { return seekSnrDb_; }
+    void startSeek(int direction);
+    void startBandScan();
+    void stopSeekScan();
+    void tickSeekScan();
+    bool seeking() const { return seekActive_; }
+    bool bandScanning() const { return scanActive_; }
+    std::vector<ScanHit> scanResults() const;
+    float noiseFloorDb() const { return noiseFloorDb_.load(); }
+
+    void addLockout(double hz);
+    void removeLockout(double hz);
+    void clearLockouts();
+    const std::vector<double>& lockouts() const { return lockouts_; }
+    void setLockouts(std::vector<double> v) { lockouts_ = std::move(v); }
+
+    std::string rdsPs() const;
+    std::string rdsRadioText() const;
+    bool rdsSynced() const { return rdsSynced_.load(); }
+
+    void setRecordingsPath(std::filesystem::path p);
+    std::filesystem::path recordingsPath() const { return recordingsPath_; }
+    bool startAudioRecording();
+    bool startIqRecording(IqFormat format = IqFormat::CF32);
+    std::string stationLabel() const;
+
+    SessionSettings captureSettings() const;
+    void applySettings(const SessionSettings& s);
+
 private:
     void worker();
     void applyHardware();
     void maybeRetuneCenter();
     ISdrSource* source();
+    std::vector<SpectrumPeak> currentPeaks() const;
+    void finishScan();
 
     std::unique_ptr<SimulatedSource> sim_;
     std::unique_ptr<RtlSdrSource> rtl_;
@@ -157,6 +202,29 @@ private:
     AudioPlayer audioPlayer_;
     BookmarkStore bookmarks_;
     DeviceManager devices_;
+
+    Region region_ = Region::UkEu;
+    std::string bandId_ = "eu-fm";
+    float seekSnrDb_ = 10.0f;
+    std::vector<double> lockouts_;
+    std::filesystem::path recordingsPath_;
+    bool hardwareConnected_ = false;
+
+    RdsDecoder rds_;
+    mutable std::mutex rdsMu_;
+    std::string rdsPs_;
+    std::string rdsText_;
+    std::atomic<bool> rdsSynced_{false};
+
+    std::atomic<float> noiseFloorDb_{-120.0f};
+    bool seekActive_ = false;
+    bool scanActive_ = false;
+    int seekDir_ = 1;
+    double seekOriginHz_ = 0.0;
+    int settleLeft_ = 0;
+    double scanCursorHz_ = 0.0;
+    std::vector<ScanHit> scanHits_;
+    mutable std::mutex scanMu_;
 };
 
 }  // namespace nesdr

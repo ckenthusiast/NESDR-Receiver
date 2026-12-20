@@ -37,6 +37,19 @@ void SimulatedSource::rebuildDefaultSignals() {
     }
     phases_.assign(signals_.size(), 0.0);
     tonePhases_.assign(signals_.size(), 0.0);
+    rds_.assign(signals_.size(), RdsEncoder{});
+    for (size_t i = 0; i < signals_.size(); ++i) {
+        if (signals_[i].mode != DemodMode::WFM) continue;
+        if (std::abs(signals_[i].frequencyHz - 100.2e6) < 1.0) {
+            rds_[i].setPs("SIM FM 1");
+            rds_[i].setRadioText("NESDR simulated broadcast");
+            rds_[i].setPi(0x51A7);
+        } else {
+            rds_[i].setPs("SIM FM 2");
+            rds_[i].setRadioText("Second simulated FM station");
+            rds_[i].setPi(0x51A8);
+        }
+    }
 }
 
 bool SimulatedSource::open() {
@@ -80,8 +93,13 @@ void SimulatedSource::generate(Complex* out, size_t n) {
         }
         switch (sig.mode) {
             case DemodMode::WFM:
-                generateFm(out, n, fs, offset, sig.toneHz, 75000.0, sig.amplitude, phases_[s],
-                           tonePhases_[s]);
+                if (s < rds_.size()) {
+                    generateWfmRds(out, n, fs, offset, sig.toneHz, 75000.0, sig.amplitude, phases_[s],
+                                   tonePhases_[s], rds_[s]);
+                } else {
+                    generateFm(out, n, fs, offset, sig.toneHz, 75000.0, sig.amplitude, phases_[s],
+                               tonePhases_[s]);
+                }
                 break;
             case DemodMode::NFM:
                 generateFm(out, n, fs, offset, sig.toneHz, 2500.0, sig.amplitude, phases_[s],

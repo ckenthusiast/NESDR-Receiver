@@ -13,6 +13,10 @@ int main() {
     test_iq();
     test_bookmarks();
     test_simulated();
+    test_rds();
+    test_snr();
+    test_bands();
+    test_session();
 
     std::cout << "Checks: " << g_checks << "  Failures: " << g_failures << "\n";
     return g_failures == 0 ? 0 : 1;

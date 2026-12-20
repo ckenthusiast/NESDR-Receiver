@@ -4,10 +4,14 @@
 namespace nesdr {
 
 bool AudioRecorder::start(const std::filesystem::path& dir, int sampleRate) {
+    ensureDir(dir);
+    return startNamed(dir / timestampFilename("audio", "wav"), sampleRate);
+}
+
+bool AudioRecorder::startNamed(const std::filesystem::path& path, int sampleRate) {
     std::lock_guard<std::mutex> lock(mu_);
     writer_.close();
-    ensureDir(dir);
-    const auto path = dir / timestampFilename("audio", "wav");
+    if (path.has_parent_path()) ensureDir(path.parent_path());
     return writer_.open(path, sampleRate, 1, 16);
 }
 

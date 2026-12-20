@@ -1,5 +1,6 @@
 #include "app/radio_engine.hpp"
 #include "util/paths.hpp"
+#include "util/recording_name.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -13,10 +14,13 @@ RadioEngine::RadioEngine() {
     iq_ = std::make_unique<IqFileSource>();
     demodCfg_.mode = DemodMode::WFM;
     demodCfg_.bandwidthHz = defaultBandwidth(DemodMode::WFM);
+    demodCfg_.deemphasisUs = 50.0f;
     demod_.configure(sampleRate_.load(), demodCfg_);
     spectrum_.configure(specCfg_, sampleRate_.load(), centerHz_.load());
     bookmarks_.load(bookmarksPath());
     scanner_.configure(ScannerConfig{});
+    recordingsPath_ = recordingsDir();
+    rds_.reset();
 }
 
 RadioEngine::~RadioEngine() {
@@ -327,6 +331,21 @@ void RadioEngine::worker() {
         const size_t na = demod_.process(iq.data(), n, audio.data(), audio.size());
         signalDb_ = demod_.signalDb();
         squelchOpen_ = demod_.squelchOpen();
+        if (cfg.mode == DemodMode::WFM && !demod_.mpx().empty()) {
+            rds_.pushMpx(demod_.mpx().data(), demod_.mpx().size(), demod_.ifRate());
+            std::lock_guard<std::mutex> lock(rdsMu_);
+            rdsPs_ = rds_.ps();
+            rdsText_ = rds_.radioText();
+            rdsSynced_ = rds_.synced();
+        } else {
+            rdsSynced_ = false;
+        }
+        {
+            const auto frame = spectrum_.snapshot();
+            if (!frame.db.empty()) {
+                noiseFloorDb_ = estimateNoiseFloorDb(frame.db, 3);
+            }
+        }
         if (na > 0) {
             audioBuf_.write(audio.data(), na);
             if (audioRec_.recording()) {
@@ -345,6 +364,274 @@ void RadioEngine::worker() {
             }
         }
     }
+}
+
+bool RadioEngine::autoConnect() {
+    const auto devices = devices_.listRtlDevices();
+    if (!devices.empty()) {
+        setSourceKind(SourceKind::RtlSdr, devices.front().index);
+        if (running() && sourceKind_ == SourceKind::RtlSdr) {
+            hardwareConnected_ = true;
+            return true;
+        }
+    }
+    hardwareConnected_ = false;
+    if (sourceKind_ != SourceKind::Simulated || !running()) {
+        setSourceKind(SourceKind::Simulated);
+    }
+    return false;
+}
+
+void RadioEngine::setRegion(Region r) {
+    region_ = r;
+}
+
+void RadioEngine::applyBand(const BandPlan& band) {
+    bandId_ = band.id;
+    region_ = band.region == Region::All ? region_ : band.region;
+    auto cfg = demod();
+    cfg.mode = band.mode;
+    cfg.bandwidthHz = band.bandwidthHz;
+    cfg.deemphasisUs = band.deemphasisUs;
+    setDemod(cfg);
+    setDirectSampling(band.direct);
+    const double mid = 0.5 * (band.startHz + band.endHz);
+    double tune = vfoHz_.load();
+    if (tune < band.startHz || tune > band.endHz) tune = snapToBandGrid(band, mid);
+    else tune = snapToBandGrid(band, tune);
+    setCenter(tune);
+    setVfo(tune, true);
+    rds_.reset();
+}
+
+std::vector<SpectrumPeak> RadioEngine::currentPeaks() const {
+    const auto frame = spectrum_.snapshot();
+    DetectConfig cfg;
+    cfg.snrThresholdDb = seekSnrDb_;
+    cfg.dcRejectBins = 3;
+    return detectPeaks(frame.db, frame.centerHz, frame.sampleRate, cfg, lockouts_);
+}
+
+void RadioEngine::startSeek(int direction) {
+    scanActive_ = false;
+    seekActive_ = true;
+    seekDir_ = direction >= 0 ? 1 : -1;
+    seekOriginHz_ = vfoHz_.load();
+    settleLeft_ = 0;
+    const BandPlan* band = findBandPlan(bandId_);
+    if (!band) band = bandForFrequency(vfoHz_.load(), region_);
+    if (!band) return;
+    setVfo(nextBandChannel(*band, vfoHz_.load(), seekDir_), true);
+    settleLeft_ = 4;
+}
+
+void RadioEngine::startBandScan() {
+    seekActive_ = false;
+    scanActive_ = true;
+    {
+        std::lock_guard<std::mutex> lock(scanMu_);
+        scanHits_.clear();
+    }
+    const BandPlan* band = findBandPlan(bandId_);
+    if (!band) band = bandForFrequency(vfoHz_.load(), region_);
+    if (!band) {
+        scanActive_ = false;
+        return;
+    }
+    scanCursorHz_ = band->startHz;
+    setCenter(scanCursorHz_);
+    setVfo(scanCursorHz_, false);
+    settleLeft_ = 5;
+}
+
+void RadioEngine::stopSeekScan() {
+    seekActive_ = false;
+    scanActive_ = false;
+}
+
+void RadioEngine::finishScan() {
+    scanActive_ = false;
+    std::lock_guard<std::mutex> lock(scanMu_);
+    std::sort(scanHits_.begin(), scanHits_.end(),
+              [](const ScanHit& a, const ScanHit& b) { return a.frequencyHz < b.frequencyHz; });
+}
+
+void RadioEngine::tickSeekScan() {
+    if (!seekActive_ && !scanActive_) return;
+    if (settleLeft_ > 0) {
+        --settleLeft_;
+        return;
+    }
+    const BandPlan* band = findBandPlan(bandId_);
+    if (!band) band = bandForFrequency(vfoHz_.load(), region_);
+    if (!band) {
+        stopSeekScan();
+        return;
+    }
+    const auto peaks = currentPeaks();
+
+    if (seekActive_) {
+        const double window = std::max(band->stepHz * 0.6, band->mode == DemodMode::WFM ? 90000.0 : band->stepHz);
+        const SpectrumPeak* best = nullptr;
+        for (const auto& p : peaks) {
+            if (std::fabs(p.frequencyHz - vfoHz_.load()) <= window) {
+                if (!best || p.snrDb > best->snrDb) best = &p;
+            }
+        }
+        if (best && best->snrDb >= seekSnrDb_ && !isLockedOut(best->frequencyHz, lockouts_, 8000.0) &&
+            std::fabs(vfoHz_.load() - seekOriginHz_) > 1.0) {
+            setVfo(snapToBandGrid(*band, best->frequencyHz), true);
+            seekActive_ = false;
+            return;
+        }
+        const double next = nextBandChannel(*band, vfoHz_.load(), seekDir_);
+        if (std::fabs(next - snapToBandGrid(*band, seekOriginHz_)) < 1.0) {
+            seekActive_ = false;
+            setVfo(seekOriginHz_, true);
+            return;
+        }
+        setVfo(next, true);
+        settleLeft_ = 3;
+        return;
+    }
+
+    auto hits = collectBandHits(*band, peaks, seekSnrDb_, lockouts_);
+    {
+        std::lock_guard<std::mutex> lock(scanMu_);
+        for (auto& h : hits) {
+            bool dup = false;
+            for (auto& e : scanHits_) {
+                if (std::fabs(e.frequencyHz - h.frequencyHz) < std::max(1000.0, band->stepHz * 0.4)) {
+                    if (h.snrDb > e.snrDb) e = h;
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) scanHits_.push_back(h);
+        }
+    }
+    const double hop = sampleRate_.load() * 0.7;
+    scanCursorHz_ += hop;
+    if (scanCursorHz_ > band->endHz + hop * 0.2) {
+        finishScan();
+        return;
+    }
+    setCenter(std::min(scanCursorHz_, band->endHz));
+    setVfo(centerHz_.load(), false);
+    settleLeft_ = 4;
+}
+
+std::vector<ScanHit> RadioEngine::scanResults() const {
+    std::lock_guard<std::mutex> lock(scanMu_);
+    return scanHits_;
+}
+
+void RadioEngine::addLockout(double hz) {
+    if (!isLockedOut(hz, lockouts_, 1000.0)) lockouts_.push_back(hz);
+}
+
+void RadioEngine::removeLockout(double hz) {
+    lockouts_.erase(std::remove_if(lockouts_.begin(), lockouts_.end(),
+                                   [&](double f) { return std::fabs(f - hz) < 1500.0; }),
+                    lockouts_.end());
+}
+
+void RadioEngine::clearLockouts() { lockouts_.clear(); }
+
+std::string RadioEngine::rdsPs() const {
+    std::lock_guard<std::mutex> lock(rdsMu_);
+    return rdsPs_;
+}
+
+std::string RadioEngine::rdsRadioText() const {
+    std::lock_guard<std::mutex> lock(rdsMu_);
+    return rdsText_;
+}
+
+void RadioEngine::setRecordingsPath(std::filesystem::path p) {
+    recordingsPath_ = std::move(p);
+    ensureDir(recordingsPath_);
+}
+
+std::string RadioEngine::stationLabel() const {
+    if (demod().mode == DemodMode::WFM) {
+        std::string ps = rdsPs();
+        while (!ps.empty() && ps.back() == ' ') ps.pop_back();
+        if (!ps.empty() && ps.find_first_not_of(' ') != std::string::npos) return ps;
+    }
+    return {};
+}
+
+bool RadioEngine::startAudioRecording() {
+    ensureDir(recordingsPath_);
+    const auto base = recordingBaseName(vfoHz_.load(), demod().mode, stationLabel());
+    return audioRec_.startNamed(recordingsPath_ / (base + ".wav"));
+}
+
+bool RadioEngine::startIqRecording(IqFormat format) {
+    ensureDir(recordingsPath_);
+    const auto base = recordingBaseName(vfoHz_.load(), demod().mode, stationLabel());
+    std::string ext = ".cf32";
+    if (format == IqFormat::CU8) ext = ".cu8";
+    if (format == IqFormat::CS16) ext = ".cs16";
+    if (format == IqFormat::WAV) ext = ".wav";
+    return iqRec_.startNamed(recordingsPath_ / (base + ext), format, centerHz_.load(), sampleRate_.load());
+}
+
+SessionSettings RadioEngine::captureSettings() const {
+    SessionSettings s;
+    s.frequencyHz = vfoHz_.load();
+    const auto cfg = demod();
+    s.mode = cfg.mode;
+    s.bandwidthHz = cfg.bandwidthHz;
+    s.volume = cfg.volume;
+    s.squelchDb = cfg.squelchDb;
+    s.squelchEnabled = cfg.squelchEnabled;
+    s.mute = cfg.mute;
+    s.deemphasisUs = cfg.deemphasisUs;
+    s.region = region_;
+    s.bandId = bandId_;
+    s.gainAuto = gainAuto_;
+    s.rtlAgc = rtlAgc_;
+    s.gainDb = gainDb_;
+    s.ppm = ppm_;
+    s.sampleRate = sampleRate_.load();
+    s.directSampling = direct_;
+    s.offsetTuning = offsetTuning_;
+    s.lockouts = lockouts_;
+    s.recordingsPath = recordingsPath_.string();
+    s.seekSnrDb = seekSnrDb_;
+    s.fftSize = specCfg_.fftSize;
+    return s;
+}
+
+void RadioEngine::applySettings(const SessionSettings& s) {
+    region_ = s.region;
+    bandId_ = s.bandId;
+    seekSnrDb_ = s.seekSnrDb;
+    lockouts_ = s.lockouts;
+    if (!s.recordingsPath.empty()) setRecordingsPath(s.recordingsPath);
+    gainAuto_ = s.gainAuto;
+    rtlAgc_ = s.rtlAgc;
+    gainDb_ = s.gainDb;
+    ppm_ = s.ppm;
+    direct_ = s.directSampling;
+    offsetTuning_ = s.offsetTuning;
+    setSampleRate(s.sampleRate);
+    auto cfg = demod();
+    cfg.mode = s.mode;
+    cfg.bandwidthHz = s.bandwidthHz;
+    cfg.volume = s.volume;
+    cfg.squelchDb = s.squelchDb;
+    cfg.squelchEnabled = s.squelchEnabled;
+    cfg.mute = s.mute;
+    cfg.deemphasisUs = s.deemphasisUs;
+    setDemod(cfg);
+    setVfo(s.frequencyHz, true);
+    applyHardware();
+    auto sc = spectrumConfig();
+    sc.fftSize = s.fftSize;
+    setSpectrumConfig(sc);
 }
 
 }  // namespace nesdr

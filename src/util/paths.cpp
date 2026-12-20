@@ -18,7 +18,7 @@ fs::path configDir() {
 #ifdef _WIN32
     const char* appdata = std::getenv("APPDATA");
     fs::path base = appdata ? fs::path(appdata) : fs::current_path();
-    auto dir = base / "nesdr-receiver";
+    auto dir = base / "nesdr-smart-v5";
 #else
     const char* xdg = std::getenv("XDG_CONFIG_HOME");
     fs::path base;
@@ -28,7 +28,7 @@ fs::path configDir() {
         const char* home = std::getenv("HOME");
         base = home ? fs::path(home) / ".config" : fs::current_path();
     }
-    auto dir = base / "nesdr-receiver";
+    auto dir = base / "nesdr-smart-v5";
 #endif
     ensureDir(dir);
     return dir;
@@ -46,14 +46,22 @@ fs::path dataDir() {
         const char* home = std::getenv("HOME");
         base = home ? fs::path(home) / ".local" / "share" : fs::current_path();
     }
-    auto dir = base / "nesdr-receiver";
+    auto dir = base / "nesdr-smart-v5";
     ensureDir(dir);
 #endif
     return dir;
 }
 
 fs::path recordingsDir() {
-    auto dir = dataDir() / "recordings";
+#ifdef _WIN32
+    const char* profile = std::getenv("USERPROFILE");
+    fs::path base = profile && *profile ? fs::path(profile) : fs::current_path();
+    auto dir = base / "Documents" / "nesdr-smart-v5" / "Recordings";
+#else
+    const char* home = std::getenv("HOME");
+    fs::path base = home && *home ? fs::path(home) : fs::current_path();
+    auto dir = base / "Recordings" / "nesdr-smart-v5";
+#endif
     ensureDir(dir);
     return dir;
 }

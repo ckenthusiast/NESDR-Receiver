@@ -11,6 +11,7 @@ namespace nesdr {
 class AudioRecorder {
 public:
     bool start(const std::filesystem::path& dir, int sampleRate = 48000);
+    bool startNamed(const std::filesystem::path& path, int sampleRate = 48000);
     void stop();
     bool recording() const { return writer_.isOpen(); }
     void setSquelchTriggered(bool on) { squelchTriggered_ = on; }

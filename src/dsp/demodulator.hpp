@@ -17,6 +17,7 @@ struct DemodConfig {
     float volume = 0.7f;
     bool mute = false;
     float cwBfoHz = 700.0f;
+    float agcSpeed = 0.5f;
 };
 
 class Demodulator {
@@ -35,6 +36,7 @@ public:
     float signalDb() const { return signalDb_; }
     bool squelchOpen() const { return squelch_.open(); }
     double ifRate() const { return ifRate_; }
+    const std::vector<float>& mpx() const { return mpx_; }
 
 private:
     void rebuild();
@@ -62,6 +64,7 @@ private:
     std::vector<Complex> decimated_;
     std::vector<Complex> filtered_;
     std::vector<float> demod_;
+    std::vector<float> mpx_;
     std::vector<float> resampled_;
 };
 

@@ -288,10 +288,18 @@ float Deemphasis::process(float x) {
 }
 
 void AudioAgc::configure(double sampleRate) {
-    const float fs = static_cast<float>(std::max(1.0, sampleRate));
-    attack_ = 1.0f - std::exp(-1.0f / (0.005f * fs));
-    release_ = 1.0f - std::exp(-1.0f / (0.050f * fs));
+    sampleRate_ = sampleRate;
+    setSpeed(speed_);
     reset();
+}
+
+void AudioAgc::setSpeed(float speed) {
+    speed_ = std::clamp(speed, 0.0f, 1.0f);
+    const float fs = static_cast<float>(std::max(1.0, sampleRate_));
+    const float attackSec = 0.020f - speed_ * 0.017f;
+    const float releaseSec = 0.200f - speed_ * 0.160f;
+    attack_ = 1.0f - std::exp(-1.0f / (attackSec * fs));
+    release_ = 1.0f - std::exp(-1.0f / (releaseSec * fs));
 }
 
 void AudioAgc::reset() {

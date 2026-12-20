@@ -3,10 +3,12 @@
 #include "app/radio_engine.hpp"
 #include "audio/audio_engine.hpp"
 #include "gui/spectrum_view.hpp"
+#include "util/session_settings.hpp"
 
 #include <string>
 
 struct GLFWwindow;
+struct ImFont;
 
 namespace nesdr {
 
@@ -20,45 +22,58 @@ public:
 
 private:
     void frame();
-    void drawMenu();
-    void drawToolbar();
+    void drawCockpit();
+    void drawVfo();
+    void drawSmeter(float signalDb, bool open);
     void drawSpectrum();
-    void drawSidePanel();
+    void drawSidebar();
+    void drawBasic();
+    void drawAdvanced();
+    void drawDrawer();
     void drawStatus();
-    void drawTuningTab();
-    void drawDemodTab();
-    void drawHardwareTab();
-    void drawScannerTab();
-    void drawRecordingTab();
-    void drawBookmarksTab();
-    void applyTuneStep(int direction);
-    double currentStepHz() const;
+    void persist();
+    void saveBookmark();
+    void tuneBookmark(const Bookmark& b);
+    void applyRegion(Region r);
+    double stepHz() const;
+    void loadFonts();
+    std::string fontPath(const char* name) const;
 
     GLFWwindow* window_ = nullptr;
     RadioEngine radio_;
     AudioEngine audio_;
     SpectrumView spectrumView_;
     SpectrumViewState view_{};
-    SpectrumConfig specCfg_{};
+    SessionSettings session_{};
 
-    char freqBuf_[64] = "100.200000";
-    int freqUnit_ = 2;  // 0 Hz, 1 kHz, 2 MHz
-    int stepIndex_ = 3;
+    ImFont* fontUi_ = nullptr;
+    ImFont* fontUiBold_ = nullptr;
+    ImFont* fontMono_ = nullptr;
+    ImFont* fontVfo_ = nullptr;
+
+    int sidebarTab_ = 0;
+    bool sidebarPicked_ = false;
+    bool drawerOpen_ = true;
+    int drawerTab_ = 1;
+    bool drawerPicked_ = false;
+    float drawerHeight_ = 220.0f;
+    float sidebarWidth_ = 430.0f;
+    int bandIndex_ = 0;
     int audioDevice_ = -1;
     int rtlIndex_ = 0;
     int sourceIndex_ = 0;
-    std::string iqPath_;
-    std::string bookmarkQuery_;
-    std::string bookmarkTag_;
-    Bookmark editBookmark_{};
-    bool editingBookmark_ = false;
-    char editName_[64] = {};
-    char editNotes_[128] = {};
-    char editTags_[64] = {};
-    char iqBuf_[512] = {};
+    int paletteIndex_ = 0;
+    char bookmarkQuery_[64] = {};
+    char bookmarkGroup_[48] = {};
+    char recPath_[512] = {};
+    char iqPath_[512] = {};
+    char scanStart_[32] = "88.0";
+    char scanEnd_[32] = "108.0";
+    char scanStep_[32] = "100";
     float playerSeek_ = 0.0f;
-    float iqSeek_ = 0.0f;
-    int iqFormatIndex_ = 0;
+    bool vfoEditing_ = false;
+    char vfoEdit_[32] = {};
+    double saveAccum_ = 0.0;
     std::string statusLine_;
 };
 

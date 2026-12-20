@@ -9,19 +9,24 @@
 namespace nesdr {
 
 bool IqRecorder::start(const std::filesystem::path& dir, IqFormat format, double centerHz, double sampleRate) {
+    ensureDir(dir);
+    std::string ext = "cf32";
+    if (format == IqFormat::CU8) ext = "cu8";
+    if (format == IqFormat::CS16) ext = "cs16";
+    if (format == IqFormat::WAV) ext = "wav";
+    return startNamed(dir / timestampFilename("iq", ext), format, centerHz, sampleRate);
+}
+
+bool IqRecorder::startNamed(const std::filesystem::path& path, IqFormat format, double centerHz, double sampleRate) {
     std::lock_guard<std::mutex> lock(mu_);
     stop();
-    ensureDir(dir);
+    if (path.has_parent_path()) ensureDir(path.parent_path());
     format_ = format;
     centerHz_ = centerHz;
     sampleRate_ = sampleRate;
     frames_ = 0;
     bytes_ = 0;
-    std::string ext = "cf32";
-    if (format == IqFormat::CU8) ext = "cu8";
-    if (format == IqFormat::CS16) ext = "cs16";
-    if (format == IqFormat::WAV) ext = "wav";
-    path_ = dir / timestampFilename("iq", ext);
+    path_ = path;
     if (format == IqFormat::WAV) {
         if (!wav_.open(path_, static_cast<int>(sampleRate), 2, 16)) {
             return false;

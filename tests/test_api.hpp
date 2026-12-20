@@ -30,3 +30,7 @@ void test_wav();
 void test_iq();
 void test_bookmarks();
 void test_simulated();
+void test_rds();
+void test_snr();
+void test_bands();
+void test_session();

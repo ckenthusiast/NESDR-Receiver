@@ -20,12 +20,14 @@ without a dongle attached.
 - Click/drag tuning, mouse-wheel steps, zoom/pan, direct frequency entry, VFO A/B
 - Demodulators: WFM (50 µs / 75 µs), NFM, AM, USB, LSB, CW with bandwidth,
   squelch, S-meter, AGC, volume, mute, and audio device selection
-- Snap-to-peak autotune, AFC, and a band scanner with presets for FM broadcast,
-  airband, marine VHF, 2 m, 70 cm, PMR446, NOAA weather, and HF shortwave
-- WAV audio recording (optional squelch trigger), baseband IQ recording
-  (CF32 / CU8 / WAV + JSON metadata), audio playback, and IQ replay through the
-  live DSP chain
-- Bookmark manager with JSON persistence and CSV/JSON import/export
+- Cockpit VFO with digit tuning, WFM RDS station name and Radio Text, S-meter,
+  and a Basic / Advanced sidebar
+- UK/EU and US/NA band plans, built-in standard channels, SNR seek/scan, and a
+  persisted lockout list
+- Snap-to-peak autotune, AFC, and a custom band scanner
+- Auto-named WAV and IQ recordings, inline playback, and IQ replay
+- Bookmark manager with JSON persistence, CSV/JSON import/export, and session
+  restore from the nesdr-smart-v5 config file
 
 ## Dependencies
 

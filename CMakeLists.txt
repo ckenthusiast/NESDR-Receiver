@@ -69,6 +69,12 @@ set(NESDR_CORE_SOURCES
   src/dsp/demodulator.cpp
   src/dsp/spectrum.cpp
   src/dsp/signal_gen.cpp
+  src/dsp/rds.cpp
+  src/radio/band_plan.cpp
+  src/scanner/snr_detect.cpp
+  src/scanner/seek_scan.cpp
+  src/util/recording_name.cpp
+  src/util/session_settings.cpp
   src/sdr/rtl_loader.cpp
   src/sdr/rtl_sdr_source.cpp
   src/sdr/simulated_source.cpp
@@ -195,7 +201,14 @@ if(NESDR_BUILD_GUI)
     target_link_libraries(nesdr-receiver PRIVATE opengl32)
   endif()
 
+  add_custom_command(TARGET nesdr-receiver POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:nesdr-receiver>/fonts
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${CMAKE_SOURCE_DIR}/assets/fonts
+            $<TARGET_FILE_DIR:nesdr-receiver>/fonts
+  )
   install(TARGETS nesdr-receiver RUNTIME DESTINATION bin)
+  install(DIRECTORY assets/fonts DESTINATION bin)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -214,6 +227,10 @@ if(NESDR_BUILD_TESTS)
     tests/test_iq.cpp
     tests/test_bookmarks.cpp
     tests/test_simulated.cpp
+    tests/test_rds.cpp
+    tests/test_snr.cpp
+    tests/test_bands.cpp
+    tests/test_session.cpp
     tests/test_main.cpp
   )
   add_executable(nesdr_tests ${NESDR_TEST_SOURCES})

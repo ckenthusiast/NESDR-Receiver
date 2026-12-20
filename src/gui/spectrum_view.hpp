@@ -4,6 +4,7 @@
 #include "util/types.hpp"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace nesdr {
@@ -24,11 +25,21 @@ struct SpectrumViewState {
     float pan = 0.0f;  // -0.5 .. 0.5 of full span
 };
 
+struct SpectrumFlag {
+    double frequencyHz = 0.0;
+    std::string label;
+    int index = -1;
+};
+
 struct SpectrumInteraction {
     bool tuned = false;
     bool panned = false;
     double tunedHz = 0.0;
     float wheelSteps = 0.0f;
+    bool flagClicked = false;
+    int flagIndex = -1;
+    bool bandwidthChanged = false;
+    float bandwidthHz = 0.0f;
 };
 
 class SpectrumView {
@@ -38,7 +49,7 @@ public:
 
     void setPalette(WaterfallPalette p);
     SpectrumInteraction draw(const SpectrumFrame& frame, double vfoHz, float bandwidthHz, DemodMode mode,
-                             SpectrumViewState& state, float height);
+                             SpectrumViewState& state, float height, const std::vector<SpectrumFlag>& flags = {});
 
 private:
     void ensureTexture(int width);

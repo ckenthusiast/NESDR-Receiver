@@ -31,7 +31,10 @@ static nlohmann::json toJson(const Bookmark& b) {
                           {"bandwidth_hz", b.bandwidthHz},
                           {"gain_db", b.gainDb},
                           {"notes", b.notes},
-                          {"tags", b.tags}};
+                          {"tags", b.tags},
+                          {"channel", b.channel},
+                          {"group", b.group},
+                          {"favourite", b.favourite}};
 }
 
 static Bookmark fromJson(const nlohmann::json& j) {
@@ -43,6 +46,9 @@ static Bookmark fromJson(const nlohmann::json& j) {
     b.bandwidthHz = j.value("bandwidth_hz", defaultBandwidth(b.mode));
     b.gainDb = j.value("gain_db", 0.0f);
     b.notes = j.value("notes", "");
+    b.channel = j.value("channel", "");
+    b.group = j.value("group", "");
+    b.favourite = j.value("favourite", false);
     if (j.contains("tags") && j["tags"].is_array()) {
         for (const auto& t : j["tags"]) {
             b.tags.push_back(t.get<std::string>());
@@ -152,7 +158,7 @@ bool BookmarkStore::exportCsv(const std::filesystem::path& path) const {
     if (!out) {
         return false;
     }
-    out << "name,frequency_hz,mode,bandwidth_hz,gain_db,notes,tags\n";
+    out << "name,frequency_hz,mode,bandwidth_hz,gain_db,notes,tags,channel,group,favourite\n";
     for (const auto& b : items_) {
         std::string tags;
         for (size_t i = 0; i < b.tags.size(); ++i) {
@@ -161,7 +167,8 @@ bool BookmarkStore::exportCsv(const std::filesystem::path& path) const {
         }
         out << csvEscape(b.name) << "," << std::llround(b.frequencyHz) << "," << demodModeName(b.mode)
             << "," << b.bandwidthHz << "," << b.gainDb << "," << csvEscape(b.notes) << ","
-            << csvEscape(tags) << "\n";
+            << csvEscape(tags) << "," << csvEscape(b.channel) << "," << csvEscape(b.group) << ","
+            << (b.favourite ? "1" : "0") << "\n";
     }
     return true;
 }
@@ -198,6 +205,9 @@ bool BookmarkStore::importCsv(const std::filesystem::path& path) {
                 if (!tag.empty()) b.tags.push_back(tag);
             }
         }
+        if (cols.size() > 7) b.channel = cols[7];
+        if (cols.size() > 8) b.group = cols[8];
+        if (cols.size() > 9) b.favourite = cols[9] == "1" || cols[9] == "true";
         items_.push_back(std::move(b));
     }
     return true;
@@ -266,6 +276,8 @@ std::vector<Bookmark> BookmarkStore::search(const std::string& query, const std:
         const std::string freq = std::to_string(static_cast<long long>(std::llround(b.frequencyHz)));
         bool hit = lower(b.name).find(q) != std::string::npos ||
                    lower(b.notes).find(q) != std::string::npos ||
+                   lower(b.channel).find(q) != std::string::npos ||
+                   lower(b.group).find(q) != std::string::npos ||
                    freq.find(q) != std::string::npos;
         if (!hit) {
             for (const auto& bt : b.tags) {
@@ -278,6 +290,18 @@ std::vector<Bookmark> BookmarkStore::search(const std::string& query, const std:
         if (hit) {
             out.push_back(b);
         }
+    }
+    return out;
+}
+
+std::vector<Bookmark> BookmarkStore::favourites() const {
+    std::vector<Bookmark> out;
+    for (const auto& b : items_) {
+        if (b.favourite) out.push_back(b);
+    }
+    if (out.empty()) {
+        const size_t n = std::min<size_t>(9, items_.size());
+        out.insert(out.end(), items_.begin(), items_.begin() + static_cast<std::ptrdiff_t>(n));
     }
     return out;
 }

@@ -18,6 +18,7 @@ void Demodulator::setConfig(const DemodConfig& cfg) {
         std::abs(cfg.deemphasisUs - cfg_.deemphasisUs) > 0.1f;
     cfg_ = cfg;
     agc_.setEnabled(cfg_.agc);
+    agc_.setSpeed(cfg_.agcSpeed);
     squelch_.setEnabled(cfg_.squelchEnabled);
     squelch_.setThresholdDb(cfg_.squelchDb);
     if (rebuildNeeded) {
@@ -41,6 +42,7 @@ void Demodulator::rebuild() {
     deemph_.reset();
     agc_.configure(kAudioRate);
     agc_.setEnabled(cfg_.agc);
+    agc_.setSpeed(cfg_.agcSpeed);
     squelch_.configure(kAudioRate);
     squelch_.setEnabled(cfg_.squelchEnabled);
     squelch_.setThresholdDb(cfg_.squelchDb);
@@ -103,9 +105,6 @@ float Demodulator::demodSample(Complex x) {
             const float deviation = (cfg_.mode == DemodMode::WFM) ? 75000.0f : 5000.0f;
             float audio = phase * static_cast<float>(ifRate_) /
                           (2.0f * std::numbers::pi_v<float> * deviation);
-            if (cfg_.mode == DemodMode::WFM) {
-                audio = deemph_.process(audio);
-            }
             return audio;
         }
         case DemodMode::AM: {
@@ -144,8 +143,11 @@ size_t Demodulator::process(const Complex* iq, size_t n, float* audioOut, size_t
     squelch_.update(signalDb_);
 
     demod_.resize(nd);
+    mpx_.resize(nd);
     for (size_t i = 0; i < nd; ++i) {
-        demod_[i] = demodSample(filtered_[i]);
+        const float raw = demodSample(filtered_[i]);
+        mpx_[i] = raw;
+        demod_[i] = (cfg_.mode == DemodMode::WFM) ? deemph_.process(raw) : raw;
     }
 
     resampled_.resize(audioCap);

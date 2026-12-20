@@ -17,6 +17,9 @@ struct Bookmark {
     float gainDb = 0.0f;
     std::string notes;
     std::vector<std::string> tags;
+    std::string channel;
+    std::string group;
+    bool favourite = false;
 };
 
 class BookmarkStore {
@@ -34,6 +37,7 @@ public:
     Bookmark* find(const std::string& id);
     const std::vector<Bookmark>& all() const { return items_; }
     std::vector<Bookmark> search(const std::string& query, const std::string& tag = {}) const;
+    std::vector<Bookmark> favourites() const;
     void clear() { items_.clear(); }
 
     static std::string makeId();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dsp/rds.hpp"
 #include "dsp/signal_gen.hpp"
 #include "sdr/sdr_source.hpp"
 
@@ -56,6 +57,7 @@ private:
     std::vector<SimSignal> signals_;
     std::vector<double> phases_;
     std::vector<double> tonePhases_;
+    std::vector<RdsEncoder> rds_;
     std::chrono::steady_clock::time_point start_{};
     uint64_t produced_ = 0;
 };
