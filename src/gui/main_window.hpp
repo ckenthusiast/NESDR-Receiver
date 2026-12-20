@@ -53,6 +53,10 @@ private:
     void leaveDvbtMode();
     void enterAnalogMode();
     void tickTv();
+    void finishSdrSwitch();
+    void requestSdrDriver(bool allowPrompt);
+    void drawDriverNotice();
+    bool sdrDriverHeld() const;
     size_t pullOutputAudio(float* out, size_t n);
     void uploadTvTexture(const std::vector<uint8_t>& rgb, int width, int height, unsigned& texture, int& texW,
                          int& texH);
@@ -167,6 +171,7 @@ private:
     int tvMode_ = 0;  // 0 DVB-T, 1 Analogue TV
     bool tvTabEntered_ = false;
     bool dvbtSwitchPending_ = false;
+    bool sdrSwitchPending_ = false;
     unsigned tvTexture_ = 0;
     int tvTexW_ = 0;
     int tvTexH_ = 0;

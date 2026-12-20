@@ -304,6 +304,11 @@ bool DvbtEngine::copyFrame(std::vector<uint8_t>& rgb, int& width, int& height) {
     return true;
 }
 
+uint64_t DvbtEngine::frameSeq() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return frameSeq_;
+}
+
 size_t DvbtEngine::pullAudio(float* out, size_t n) {
     const size_t got = audio_.read(out, n);
     if (got < n) std::fill(out + got, out + n, 0.0f);
@@ -812,10 +817,10 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
             std::snprintf(mapV, sizeof(mapV), "0:v:0?");
             std::snprintf(mapA, sizeof(mapA), "0:a:0?");
         }
-        execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-probesize",
-               "1500000", "-analyzeduration", "1500000", "-err_detect", "ignore_err", "-f", "mpegts", "-i", "pipe:0",
-               "-map", mapV, "-vf", "scale=640:360,fps=25", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1", "-map",
-               mapA, "-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:3", nullptr);
+        execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-probesize", "3000000", "-analyzeduration",
+               "3000000", "-err_detect", "ignore_err", "-f", "mpegts", "-i", "pipe:0", "-map", mapV, "-vf",
+               "scale=640:360,fps=25", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1", "-map", mapA, "-ac", "1", "-ar",
+               "48000", "-f", "f32le", "pipe:3", nullptr);
         _exit(127);
     }
 

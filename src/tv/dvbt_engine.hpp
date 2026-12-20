@@ -91,6 +91,7 @@ public:
 
     // Latest decoded frame, RGB24. Returns false if no frame is ready.
     bool copyFrame(std::vector<uint8_t>& rgb, int& width, int& height);
+    uint64_t frameSeq() const;
 
     size_t pullAudio(float* out, size_t n);
     void setVolume(float volume, bool mute);

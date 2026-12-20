@@ -324,8 +324,47 @@ void MainWindow::saveBookmark() {
     radio_.bookmarks().save(bookmarksPath());
 }
 
+void MainWindow::finishSdrSwitch() {
+    if (!sdrSwitchPending_ || drivers_.switching()) return;
+    sdrSwitchPending_ = false;
+    radio_.setHotplugPaused(false);
+    if (!radio_.running()) radio_.start();
+    radio_.autoConnect();
+    sourceIndex_ = radio_.sourceKind() == SourceKind::RtlSdr ? 1 : 0;
+    if (dab_.active() && dab_.status().simulated && radio_.hardwareConnected()) {
+        dab_.leave();
+        dab_.enter();
+    }
+}
+
+void MainWindow::requestSdrDriver(bool allowPrompt) {
+    if (drivers_.switching()) return;
+    radio_.releaseHardware();
+    radio_.setHotplugPaused(true);
+    sourceIndex_ = 0;
+    drivers_.refreshHelper();
+    drivers_.switchToSdr(allowPrompt);
+    sdrSwitchPending_ = true;
+}
+
+bool MainWindow::sdrDriverHeld() const {
+    return drivers_.dvbtMode() || drivers_.moduleLoaded() || drivers_.frontendPresent();
+}
+
+void MainWindow::drawDriverNotice() {
+    if (sidebarTab_ != 0 && sidebarTab_ != 2) return;
+    if (!drivers_.dvbtMode() && !drivers_.moduleLoaded()) return;
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));
+    ImGui::TextWrapped("DVB-T driver is currently active — click Switch to SDR Driver to use Radio/DAB");
+    ImGui::PopStyleColor();
+    if (!drivers_.switching() && ImGui::Button("Switch to SDR Driver")) requestSdrDriver(true);
+    if (drivers_.switching()) ImGui::TextUnformatted("Switching driver to SDR…");
+    ImGui::Separator();
+}
+
 void MainWindow::tick() {
     tickTv();
+    finishSdrSwitch();
     // Demo captures stay on the simulated source. IQ replay is left alone.
     if (demoV3_ || demoV4_ || demoV5_ || demoV6_) return;
     if (radio_.sourceKind() == SourceKind::IqFile) return;
@@ -385,7 +424,9 @@ void MainWindow::frame() {
     drawScanBar();
 
     const bool dedicated = sidebarTab_ == 2 || sidebarTab_ == 3 || sidebarTab_ == 4;
-    const float statusH = 30.0f;
+    const bool showSdrReturn = sdrDriverHeld() && !drivers_.passwordlessHelperReady() &&
+                               (sidebarTab_ != 4 || !drivers_.frontendPresent());
+    const float statusH = showSdrReturn ? 56.0f : 30.0f;
     const float drawerH = (!dedicated && drawerOpen_) ? drawerHeight_ : 0.0f;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float bodyH = std::max(180.0f, avail.y - statusH - drawerH - ((!dedicated && drawerOpen_) ? 8.0f : 0.0f));
@@ -649,6 +690,7 @@ void MainWindow::setMainTab(int tab) {
 
 void MainWindow::enterDabTab() {
     if (dabTabEntered_ && dab_.active()) return;
+    if (!drivers_.dvbtMode() && !radio_.hardwareConnected()) radio_.autoConnect();
     dab_.enter();
     dabTabEntered_ = true;
 }
@@ -665,6 +707,7 @@ void MainWindow::drawSidebar() {
 
 void MainWindow::drawBasic() {
     ImGui::BeginChild("basic_scroll", ImVec2(0, 0), false);
+    drawDriverNotice();
     ImGui::TextUnformatted("Region");
     const Region regions[] = {Region::UkEu, Region::UsNa, Region::All};
     for (int i = 0; i < 3; ++i) {
@@ -1416,6 +1459,14 @@ void MainWindow::drawStatus() {
                 st.message.c_str());
     ImGui::SameLine(ImGui::GetWindowWidth() - 150);
     if (ImGui::Button(drawerOpen_ ? "Hide drawer" : "Show drawer")) drawerOpen_ = !drawerOpen_;
+    if (sdrDriverHeld() && !drivers_.passwordlessHelperReady() &&
+        (sidebarTab_ != 4 || !drivers_.frontendPresent())) {
+        if (drivers_.switching()) {
+            ImGui::TextUnformatted("Switching back to the SDR / DAB driver…");
+        } else if (ImGui::Button("Switch back to SDR / DAB Driver")) {
+            requestSdrDriver(true);
+        }
+    }
 }
 
 void MainWindow::applyRecommended(const FreqEntry& entry) {

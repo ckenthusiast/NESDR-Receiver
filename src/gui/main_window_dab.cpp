@@ -38,6 +38,7 @@ void MainWindow::uploadMotTexture(const DabStatus& status) {
 }
 
 void MainWindow::drawDabTab() {
+    drawDriverNotice();
     const DabStatus st = dab_.status();
     if (st.simulated) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));

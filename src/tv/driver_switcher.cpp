@@ -40,11 +40,13 @@ int runPkexecModprobe(bool toDvbt) {
     if (toDvbt) {
         return runCommand("pkexec /usr/sbin/modprobe dvb_usb_rtl28xxu >/dev/null 2>&1");
     }
-    // Sub-module unload failures are harmless when the module is already gone
-    // or still claimed by a sibling. The rtl28xxu unload is the one that matters.
-    runCommand("pkexec /usr/sbin/modprobe -r rtl2832 >/dev/null 2>&1");
-    runCommand("pkexec /usr/sbin/modprobe -r dvb_usb_v2 >/dev/null 2>&1");
+    // One prompt. modprobe -r unloads unused dependent modules with the parent.
     return runCommand("pkexec /usr/sbin/modprobe -r dvb_usb_rtl28xxu >/dev/null 2>&1");
+}
+
+bool probePasswordlessHelper() {
+    if (!helperInstalled()) return false;
+    return runCommand("sudo -n -l /usr/local/sbin/nesdr-driver-switch >/dev/null 2>&1") == 0;
 }
 
 bool waitForFrontend(bool wantPresent, int timeoutMs) {
@@ -61,7 +63,16 @@ bool waitForFrontend(bool wantPresent, int timeoutMs) {
 }  // namespace
 
 DriverSwitcher::DriverSwitcher() {
+    refreshHelper();
     refresh();
+}
+
+void DriverSwitcher::refreshHelper() {
+#ifdef __linux__
+    helperReady_ = probePasswordlessHelper();
+#else
+    helperReady_ = false;
+#endif
 }
 
 DriverSwitcher::~DriverSwitcher() {
@@ -100,20 +111,20 @@ void DriverSwitcher::setStatus(const std::string& text) {
     status_ = text;
 }
 
-void DriverSwitcher::switchToDvbt() {
+void DriverSwitcher::switchToDvbt(bool allowPrompt) {
     if (switching_.load()) return;
     if (worker_.joinable()) worker_.join();
     switching_ = true;
     setStatus("Switching driver to DVB-T…");
-    worker_ = std::thread([this] { runSwitch(true); });
+    worker_ = std::thread([this, allowPrompt] { runSwitch(true, allowPrompt); });
 }
 
-void DriverSwitcher::switchToSdr() {
+void DriverSwitcher::switchToSdr(bool allowPrompt) {
     if (switching_.load()) return;
     if (worker_.joinable()) worker_.join();
     switching_ = true;
     setStatus("Switching driver to SDR…");
-    worker_ = std::thread([this] { runSwitch(false); });
+    worker_ = std::thread([this, allowPrompt] { runSwitch(false, allowPrompt); });
 }
 
 bool DriverSwitcher::waitUntilIdle(int timeoutMs) {
@@ -125,7 +136,7 @@ bool DriverSwitcher::waitUntilIdle(int timeoutMs) {
     return !switching_.load();
 }
 
-void DriverSwitcher::runSwitch(bool toDvbt) {
+void DriverSwitcher::runSwitch(bool toDvbt, bool allowPrompt) {
 #ifdef __linux__
     refresh();
     if (toDvbt && frontendPresent_) {
@@ -143,11 +154,18 @@ void DriverSwitcher::runSwitch(bool toDvbt) {
     }
 
     int rc = -1;
-    if (helperInstalled()) {
+    if (helperReady_ || helperInstalled()) {
         rc = runHelper(toDvbt ? "dvbt" : "sdr");
     }
-    if (rc != 0) {
+    if (rc != 0 && allowPrompt) {
         rc = runPkexecModprobe(toDvbt);
+    }
+    if (rc != 0 && !allowPrompt) {
+        refresh();
+        setStatus(toDvbt ? "DVB-T driver needs an explicit switch"
+                         : "DVB-T driver is still loaded — switch back to SDR to use Radio/DAB");
+        switching_ = false;
+        return;
     }
 
     if (toDvbt) {
@@ -172,6 +190,7 @@ void DriverSwitcher::runSwitch(bool toDvbt) {
     }
 #else
     (void)toDvbt;
+    (void)allowPrompt;
     setStatus("Windows requires switching between WinUSB (Zadig) for SDR and the vendor BDA driver for DVB-T");
 #endif
     switching_ = false;

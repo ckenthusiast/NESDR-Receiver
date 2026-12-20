@@ -256,21 +256,25 @@ void test_tv() {
         const auto frameDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
         std::vector<uint8_t> decoded;
         int dw = 0, dh = 0;
+        size_t audioSamples = 0;
         while (std::chrono::steady_clock::now() < frameDeadline) {
             if (pipe.copyFrame(decoded, dw, dh)) {
                 gotFrame = decoded.size() == static_cast<size_t>(dw) * static_cast<size_t>(dh) * 3u && dw == 640 &&
-                           dh == 360;
-                if (gotFrame) break;
+                           dh == 360 && pipe.frameSeq() > 0;
             }
             float audio[256];
             pipe.pullAudio(audio, 256);
             for (float sample : audio) {
-                if (std::fabs(sample) > 0.0001f) gotAudio = true;
+                if (std::fabs(sample) > 0.0001f) {
+                    gotAudio = true;
+                    audioSamples++;
+                }
             }
+            if (gotFrame && gotAudio) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
-        check(gotFrame, "ffmpeg pipe playback publishes a 640x360 RGB frame");
-        check(gotAudio, "ffmpeg pipe playback feeds the DVB-T audio ring");
+        check(gotFrame && pipe.frameSeq() > 0, "ffmpeg pipe playback publishes a 640x360 RGB frame");
+        check(gotAudio && audioSamples > 0, "ffmpeg pipe playback decodes non-empty audio samples");
         const auto pipeStopAt = std::chrono::steady_clock::now();
         pipe.stopPlayback();
         const auto pipeStopMs =
