@@ -1,6 +1,5 @@
 #include "sdr/rtl_sdr_source.hpp"
 
-#include <algorithm>
 #include <cmath>
 
 namespace nesdr {
@@ -29,16 +28,19 @@ bool RtlSdrSource::open() {
         return false;
     }
     api.set_sample_rate(dev_, static_cast<uint32_t>(sampleRate_));
-    api.set_center_freq(dev_, static_cast<uint32_t>(centerHz_));
     api.set_freq_correction(dev_, ppm_);
+    // Direct sampling must be selected before the tuner is asked to lock.
+    api.set_direct_sampling(dev_, static_cast<int>(direct_));
+    api.set_center_freq(dev_, static_cast<uint32_t>(centerHz_));
     api.set_tuner_gain_mode(dev_, gainAuto_ ? 0 : 1);
     if (!gainAuto_) {
         api.set_tuner_gain(dev_, static_cast<int>(std::lround(gainDb_ * 10.0f)));
     }
     api.set_agc_mode(dev_, rtlAgc_ ? 1 : 0);
-    api.set_direct_sampling(dev_, static_cast<int>(direct_));
     api.set_offset_tuning(dev_, offsetTuning_ ? 1 : 0);
     api.reset_buffer(dev_);
+    readErrors_ = 0;
+    disconnected_ = false;
     lastError_.clear();
     return true;
 }
@@ -48,6 +50,8 @@ void RtlSdrSource::close() {
         RtlLoader::instance().api().close(dev_);
         dev_ = nullptr;
     }
+    readErrors_ = 0;
+    disconnected_ = false;
 }
 
 bool RtlSdrSource::setCenterFrequency(double hz) {
@@ -121,11 +125,24 @@ bool RtlSdrSource::setPpm(int ppm) {
 }
 
 bool RtlSdrSource::setDirectSampling(DirectSampling mode) {
+    const DirectSampling previous = direct_;
     direct_ = mode;
     if (!dev_) {
         return true;
     }
-    return RtlLoader::instance().api().set_direct_sampling(dev_, static_cast<int>(mode)) == 0;
+    auto& api = RtlLoader::instance().api();
+    const bool ok = api.set_direct_sampling(dev_, static_cast<int>(mode)) == 0;
+    // Leaving direct sampling hands the signal back to the R820T2. Re-apply
+    // frequency and gain so the PLL locks again on VHF/UHF.
+    if (mode == DirectSampling::Disabled && previous != DirectSampling::Disabled) {
+        api.set_center_freq(dev_, static_cast<uint32_t>(std::llround(centerHz_)));
+        api.set_tuner_gain_mode(dev_, gainAuto_ ? 0 : 1);
+        if (!gainAuto_) {
+            api.set_tuner_gain(dev_, static_cast<int>(std::lround(gainDb_ * 10.0f)));
+        }
+        api.reset_buffer(dev_);
+    }
+    return ok;
 }
 
 bool RtlSdrSource::setOffsetTuning(bool on) {
@@ -144,9 +161,16 @@ size_t RtlSdrSource::read(Complex* out, size_t n) {
     int nread = 0;
     const int rc = RtlLoader::instance().api().read_sync(
         dev_, raw_.data(), static_cast<int>(raw_.size()), &nread);
-    if (rc != 0 || nread <= 0) {
+    if (rc != 0) {
+        if (++readErrors_ >= 5) {
+            disconnected_ = true;
+        }
         return 0;
     }
+    if (nread <= 0) {
+        return 0;
+    }
+    readErrors_ = 0;
     const size_t samples = static_cast<size_t>(nread / 2);
     for (size_t i = 0; i < samples; ++i) {
         const float iv = (static_cast<float>(raw_[2 * i]) - 127.5f) / 127.5f;

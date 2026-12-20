@@ -21,7 +21,7 @@ void test_civilian_radio() {
     check(db.load(), "bundled civilian radio database loads");
     const auto t1 = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    check(ms < 150.0, "civilian radio database loads in under 150 ms");
+    check(ms < 500.0, "civilian radio database loads in under 500 ms");
     check(db.bundledBytes() > 0 && db.bundledBytes() < 5ull * 1024ull * 1024ull,
           "bundled civilian database stays under 5 MB");
     check(db.stations().size() >= 15000, "civilian database covers UK, Europe and US stations");

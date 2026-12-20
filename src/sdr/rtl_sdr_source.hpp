@@ -3,6 +3,7 @@
 #include "sdr/rtl_loader.hpp"
 #include "sdr/sdr_source.hpp"
 
+#include <atomic>
 #include <vector>
 
 namespace nesdr {
@@ -38,6 +39,7 @@ public:
     size_t read(Complex* out, size_t n) override;
 
     const std::string& lastError() const { return lastError_; }
+    bool disconnected() const { return disconnected_.load(); }
 
 private:
     int index_ = 0;
@@ -52,6 +54,8 @@ private:
     bool offsetTuning_ = false;
     std::string lastError_;
     std::vector<uint8_t> raw_;
+    int readErrors_ = 0;
+    std::atomic<bool> disconnected_{false};
 };
 
 }  // namespace nesdr

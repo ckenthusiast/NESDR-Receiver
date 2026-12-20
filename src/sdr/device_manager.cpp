@@ -7,6 +7,14 @@ std::vector<DeviceInfo> DeviceManager::listRtlDevices() const {
     return RtlLoader::instance().enumerate();
 }
 
+int DeviceManager::rtlDeviceCount() const {
+    const auto& loader = RtlLoader::instance();
+    if (!loader.available() || !loader.api().get_device_count) {
+        return 0;
+    }
+    return static_cast<int>(loader.api().get_device_count());
+}
+
 bool DeviceManager::rtlAvailable() const {
     return RtlLoader::instance().available();
 }

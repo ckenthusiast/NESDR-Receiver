@@ -304,7 +304,29 @@ void MainWindow::saveBookmark() {
     radio_.bookmarks().save(bookmarksPath());
 }
 
+void MainWindow::tick() {
+    // Demo captures stay on the simulated source. IQ replay is left alone.
+    if (demoV3_ || demoV4_ || demoV5_) return;
+    if (radio_.sourceKind() == SourceKind::IqFile) return;
+
+    const auto action = radio_.pollHotplug();
+    if (action == RadioEngine::HotplugAction::Connected) {
+        sourceIndex_ = 1;
+        if (dab_.active() && dab_.status().simulated) {
+            dab_.leave();
+            dab_.enter();
+        }
+    } else if (action == RadioEngine::HotplugAction::Disconnected) {
+        sourceIndex_ = 0;
+        if (dab_.active()) {
+            dab_.leave();
+            dab_.enter();
+        }
+    }
+}
+
 void MainWindow::frame() {
+    tick();
     radio_.tickScanner();
     radio_.tickSeekScan();
     radio_.tickAutomation();
@@ -729,8 +751,14 @@ void MainWindow::drawAdvanced() {
     ImGui::PushItemWidth(-1.0f);
     ImGui::TextUnformatted("Source");
     if (ImGui::Combo("##source", &sourceIndex_, sources, 3)) {
-        if (sourceIndex_ == 0) radio_.setSourceKind(SourceKind::Simulated);
-        if (sourceIndex_ == 1) radio_.setSourceKind(SourceKind::RtlSdr, rtlIndex_);
+        if (sourceIndex_ == 0) {
+            radio_.noteManualSource(SourceKind::Simulated);
+            radio_.setSourceKind(SourceKind::Simulated);
+        }
+        if (sourceIndex_ == 1) {
+            radio_.noteManualSource(SourceKind::RtlSdr);
+            radio_.setSourceKind(SourceKind::RtlSdr, rtlIndex_);
+        }
     }
     auto devices = radio_.devices().listRtlDevices();
     if (!devices.empty()) {
@@ -1339,9 +1367,10 @@ void MainWindow::drawStatus() {
     const auto st = radio_.status();
     const char* badge = radio_.hardwareConnected() ? "NESDR connected" : "Simulated SDR";
     if (st.source == SourceKind::IqFile) badge = "IQ replay";
-    ImGui::Text("%s   |   %s   |   centre %.4f MHz   |   noise %.0f dBFS   |   %s%s", badge, demodModeName(st.mode),
+    ImGui::Text("%s   |   %s   |   centre %.4f MHz   |   noise %.0f dBFS   |   %s%s%s%s", badge, demodModeName(st.mode),
                 st.centerHz / 1e6, radio_.noiseFloorDb(), radio_.seeking() ? "SEEK  " : "",
-                radio_.bandScanning() ? "SCAN" : "");
+                radio_.bandScanning() ? "SCAN  " : "", st.message.empty() ? "" : "  ",
+                st.message.c_str());
     ImGui::SameLine(ImGui::GetWindowWidth() - 150);
     if (ImGui::Button(drawerOpen_ ? "Hide drawer" : "Show drawer")) drawerOpen_ = !drawerOpen_;
 }

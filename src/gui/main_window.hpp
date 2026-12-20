@@ -28,6 +28,7 @@ public:
 
 private:
     void frame();
+    void tick();
     void drawCockpit();
     void drawVfo();
     void drawSmeter(float signalDb, bool open);

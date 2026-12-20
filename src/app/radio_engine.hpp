@@ -26,6 +26,7 @@
 #include "util/types.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -122,6 +123,17 @@ public:
 
     bool autoConnect();
     bool hardwareConnected() const { return hardwareConnected_; }
+
+    // Called from the UI thread. Recovers an unplugged dongle immediately and
+    // checks for a newly plugged RTL-SDR about every 2 seconds.
+    enum class HotplugAction { None, Connected, Disconnected };
+    HotplugAction pollHotplug();
+    void noteManualSource(SourceKind kind);
+    bool preferSimulated() const { return preferSimulated_; }
+    void setPreferSimulated(bool on) { preferSimulated_ = on; }
+    // Test hook: pretend the streaming dongle reported a USB disconnect.
+    void notifyRtlLost() { rtlLost_ = true; }
+    HotplugAction fallbackFromRtl(const std::string& message);
 
     void setRegion(Region r);
     Region region() const { return region_; }
@@ -257,6 +269,9 @@ private:
     std::vector<double> lockouts_;
     std::filesystem::path recordingsPath_;
     bool hardwareConnected_ = false;
+    bool preferSimulated_ = false;
+    std::atomic<bool> rtlLost_{false};
+    std::chrono::steady_clock::time_point lastHotplug_{};
 
     RdsDecoder rds_;
     mutable std::mutex rdsMu_;

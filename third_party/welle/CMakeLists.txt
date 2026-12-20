@@ -83,6 +83,7 @@ add_library(welle_dab STATIC
   ${WELLE_MPG123_SOURCES}
 )
 
+set_target_properties(welle_dab PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS ON)
 target_compile_definitions(welle_dab PUBLIC KISSFFT)
 target_compile_definitions(welle_dab PRIVATE OPT_GENERIC DABLIN_AAC_FAAD2 HAVE_CONFIG_H _USE_MATH_DEFINES)
 if(MSVC)

@@ -92,6 +92,10 @@ public:
     // 48 kHz mono float, already resampled from 48/32/24 kHz programme audio.
     size_t pullAudio(float* out, size_t n);
 
+    // welle onNewAudio delivers interleaved programme PCM. Stereo frames are
+    // downmixed, resampled to 48 kHz, and written to the playback ring.
+    void ingestPcm(const int16_t* samples, size_t count, int sampleRate, bool stereo);
+
     static std::vector<int16_t> resampleTo48k(const std::vector<int16_t>& in, int inRate);
 
 private:

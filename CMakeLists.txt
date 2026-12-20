@@ -277,6 +277,7 @@ if(NESDR_BUILD_TESTS)
     tests/test_freqdb.cpp
     tests/test_dab.cpp
     tests/test_civilian_radio.cpp
+    tests/test_hardware.cpp
     tests/test_main.cpp
   )
   add_executable(nesdr_tests ${NESDR_TEST_SOURCES})

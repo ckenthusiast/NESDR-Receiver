@@ -16,6 +16,7 @@ RadioEngine::RadioEngine() {
     demodCfg_.mode = DemodMode::WFM;
     demodCfg_.bandwidthHz = defaultBandwidth(DemodMode::WFM);
     demodCfg_.deemphasisUs = 50.0f;
+    demodCfg_.squelchEnabled = false;
     demod_.configure(sampleRate_.load(), demodCfg_);
     spectrum_.configure(specCfg_, sampleRate_.load(), centerHz_.load());
     bookmarks_.load(bookmarksPath());
@@ -69,6 +70,7 @@ bool RadioEngine::start() {
         if (sourceKind_ == SourceKind::RtlSdr) {
             lastError_ = rtl_->lastError();
         }
+        hardwareConnected_ = false;
         return false;
     }
     applyHardware();
@@ -78,6 +80,8 @@ bool RadioEngine::start() {
     audioBuf_.clear();
     running_ = true;
     worker_ = std::thread([this] { worker(); });
+    hardwareConnected_ = (sourceKind_ == SourceKind::RtlSdr);
+    rtlLost_ = false;
     lastError_.clear();
     return true;
 }
@@ -139,6 +143,7 @@ size_t RadioEngine::dabIqAvailable() const {
 }
 
 void RadioEngine::stop() {
+    const bool stoppingRtl = sourceKind_ == SourceKind::RtlSdr;
     dabCapture_ = false;
     running_ = false;
     if (worker_.joinable()) {
@@ -149,6 +154,9 @@ void RadioEngine::stop() {
     if (iq_) iq_->close();
     audioRec_.stop();
     iqRec_.stop();
+    if (stoppingRtl) {
+        hardwareConnected_ = false;
+    }
 }
 
 void RadioEngine::setSourceKind(SourceKind kind, int rtlIndex) {
@@ -379,6 +387,9 @@ void RadioEngine::worker() {
             continue;
         }
         const size_t n = src->read(iq.data(), kBlock);
+        if (sourceKind_ == SourceKind::RtlSdr && rtl_ && rtl_->disconnected()) {
+            rtlLost_ = true;
+        }
         if (n == 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
@@ -473,16 +484,81 @@ bool RadioEngine::autoConnect() {
     const auto devices = devices_.listRtlDevices();
     if (!devices.empty()) {
         setSourceKind(SourceKind::RtlSdr, devices.front().index);
-        if (running() && sourceKind_ == SourceKind::RtlSdr) {
-            hardwareConnected_ = true;
+        if (running() && sourceKind_ == SourceKind::RtlSdr && hardwareConnected_) {
+            preferSimulated_ = false;
             return true;
         }
     }
     hardwareConnected_ = false;
     if (sourceKind_ != SourceKind::Simulated || !running()) {
         setSourceKind(SourceKind::Simulated);
+        if (!running()) start();
     }
     return false;
+}
+
+void RadioEngine::noteManualSource(SourceKind kind) {
+    if (kind == SourceKind::Simulated) {
+        // Stay on Simulated only when the user chose it while a dongle was live.
+        preferSimulated_ = hardwareConnected_ || sourceKind_ == SourceKind::RtlSdr;
+    } else if (kind == SourceKind::RtlSdr) {
+        preferSimulated_ = false;
+    }
+}
+
+RadioEngine::HotplugAction RadioEngine::fallbackFromRtl(const std::string& message) {
+    rtlLost_ = false;
+    preferSimulated_ = false;
+    stop();
+    sourceKind_ = SourceKind::Simulated;
+    hardwareConnected_ = false;
+    if (!start()) {
+        lastError_ = message;
+        return HotplugAction::Disconnected;
+    }
+    lastError_ = message;
+    return HotplugAction::Disconnected;
+}
+
+RadioEngine::HotplugAction RadioEngine::pollHotplug() {
+    if (sourceKind_ != SourceKind::RtlSdr) {
+        rtlLost_ = false;
+    } else if (rtlLost_.load()) {
+        return fallbackFromRtl("NESDR disconnected — fell back to Simulated SDR");
+    }
+    if (sourceKind_ == SourceKind::IqFile) {
+        return HotplugAction::None;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (lastHotplug_.time_since_epoch().count() != 0 &&
+        now - lastHotplug_ < std::chrono::seconds(2)) {
+        return HotplugAction::None;
+    }
+    lastHotplug_ = now;
+
+    if (preferSimulated_ || sourceKind_ != SourceKind::Simulated) {
+        return HotplugAction::None;
+    }
+    // Device count is a cheap libusb query; full USB strings are read only
+    // when a dongle is actually present and we are about to open it.
+    if (devices_.rtlDeviceCount() <= 0) {
+        return HotplugAction::None;
+    }
+    const auto devices = devices_.listRtlDevices();
+    if (devices.empty()) {
+        return HotplugAction::None;
+    }
+    setSourceKind(SourceKind::RtlSdr, devices.front().index);
+    if (!running()) start();
+    if (running() && sourceKind_ == SourceKind::RtlSdr && hardwareConnected_) {
+        lastError_.clear();
+        return HotplugAction::Connected;
+    }
+    hardwareConnected_ = false;
+    sourceKind_ = SourceKind::Simulated;
+    if (!running()) start();
+    return HotplugAction::None;
 }
 
 void RadioEngine::setRegion(Region r) {
@@ -496,6 +572,10 @@ void RadioEngine::applyBand(const BandPlan& band) {
     cfg.mode = band.mode;
     cfg.bandwidthHz = band.bandwidthHz;
     cfg.deemphasisUs = band.deemphasisUs;
+    // Broadcast FM is listened to continuously. The -55 dB NFM squelch
+    // silences ordinary indoor stations, so leave it off on WFM.
+    // Airband, marine, PMR, FRS and the other voice bands keep squelch.
+    cfg.squelchEnabled = band.mode != DemodMode::WFM;
     setDemod(cfg);
     setDirectSampling(band.direct);
     const double mid = 0.5 * (band.startHz + band.endHz);

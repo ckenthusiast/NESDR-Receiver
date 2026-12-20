@@ -23,6 +23,7 @@ int main() {
     test_freqdb();
     test_dab();
     test_civilian_radio();
+    test_hardware();
 
     std::cout << "Checks: " << g_checks << "  Failures: " << g_failures << "\n";
     return g_failures == 0 ? 0 : 1;

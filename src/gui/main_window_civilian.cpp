@@ -85,6 +85,8 @@ void MainWindow::tuneCivilian(const CivilianStation& station) {
         cfg.bandwidthHz = defaultBandwidth(DemodMode::AM);
         if (hz < 24.0e6) radio_.setDirectSampling(DirectSampling::QBranch);
     }
+    // Civilian FM and AM/MW/LW are broadcast listening, not squelched voice channels.
+    cfg.squelchEnabled = false;
     radio_.setDemod(cfg);
     radio_.setVfo(hz, true);
 }

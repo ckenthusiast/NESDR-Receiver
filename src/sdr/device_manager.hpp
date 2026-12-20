@@ -11,6 +11,7 @@ namespace nesdr {
 class DeviceManager {
 public:
     std::vector<DeviceInfo> listRtlDevices() const;
+    int rtlDeviceCount() const;
     bool rtlAvailable() const;
     std::string rtlStatus() const;
 };

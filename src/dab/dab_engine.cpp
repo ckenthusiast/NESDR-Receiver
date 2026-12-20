@@ -228,8 +228,8 @@ public:
             std::lock_guard<std::mutex> lock(textMu_);
             audioMode_ = mode;
         }
-        const bool stereo = audioData.size() >= 2;
-        owner_->pushPcm(audioData.data(), audioData.size(), sampleRate, stereo);
+        // decoder_adapter always upmixes programme audio to interleaved stereo.
+        owner_->pushPcm(audioData.data(), audioData.size(), sampleRate, true);
     }
     void onRsErrors(bool, int numCorrectedErrors) override { rsErrors_.store(numCorrectedErrors); }
     void onAacErrors(int aacErrors) override { aacErrors_.store(aacErrors); }
@@ -633,10 +633,15 @@ void DabEngine::setMessage(const std::string& text) {
     status_.message = text;
 }
 
+void DabEngine::ingestPcm(const int16_t* samples, size_t count, int sampleRate, bool stereo) {
+    pushPcm(samples, count, sampleRate, stereo);
+}
+
 void DabEngine::pushPcm(const int16_t* samples, size_t count, int rate, bool stereo) {
     if (!samples || count == 0) return;
     std::vector<int16_t> mono;
     if (stereo && count >= 2) {
+        count -= count % 2;
         mono.resize(count / 2);
         for (size_t i = 0; i < mono.size(); ++i) {
             const int mix = static_cast<int>(samples[i * 2]) + static_cast<int>(samples[i * 2 + 1]);
