@@ -37,3 +37,4 @@ void test_session();
 void test_decoders();
 void test_scan();
 void test_cleanup();
+void test_freqdb();

@@ -24,6 +24,9 @@ struct ScanSignal {
     DemodMode mode = DemodMode::NFM;
     std::string category;
     std::string decoded;
+    std::string dbLabel;
+    std::string dbDescription;
+    std::string dbCategory;
 };
 
 struct ScanSession {

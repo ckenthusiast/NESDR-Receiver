@@ -99,6 +99,8 @@ set(NESDR_CORE_SOURCES
   src/scanner/scanner.cpp
   src/scanner/band_presets.cpp
   src/bookmarks/bookmark_store.cpp
+  src/freqdb/http_get.cpp
+  src/freqdb/freq_db.cpp
   src/app/radio_engine.cpp
 )
 
@@ -106,6 +108,13 @@ add_library(nesdr_core STATIC ${NESDR_CORE_SOURCES})
 target_include_directories(nesdr_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(nesdr_core PUBLIC Threads::Threads nlohmann_json::nlohmann_json)
 target_compile_definitions(nesdr_core PUBLIC NESDR_HAS_RTLSDR=${NESDR_HAS_RTLSDR})
+target_compile_definitions(nesdr_core PUBLIC NESDR_FREQDB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/freqdb")
+
+find_package(CURL QUIET)
+if(CURL_FOUND)
+  target_compile_definitions(nesdr_core PUBLIC NESDR_HAS_CURL=1)
+  target_link_libraries(nesdr_core PUBLIC CURL::libcurl)
+endif()
 
 if(NESDR_HAS_RTLSDR)
   target_include_directories(nesdr_core PUBLIC ${RTLSDR_INCLUDE_DIR})
@@ -113,7 +122,7 @@ if(NESDR_HAS_RTLSDR)
 endif()
 
 if(WIN32)
-  target_link_libraries(nesdr_core PUBLIC winmm)
+  target_link_libraries(nesdr_core PUBLIC winmm winhttp)
 else()
   target_link_libraries(nesdr_core PUBLIC ${CMAKE_DL_LIBS})
 endif()
@@ -217,9 +226,14 @@ if(NESDR_BUILD_GUI)
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_SOURCE_DIR}/assets/fonts
             $<TARGET_FILE_DIR:nesdr-receiver>/fonts
+    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:nesdr-receiver>/freqdb
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${CMAKE_SOURCE_DIR}/assets/freqdb
+            $<TARGET_FILE_DIR:nesdr-receiver>/freqdb
   )
   install(TARGETS nesdr-receiver RUNTIME DESTINATION bin)
   install(DIRECTORY assets/fonts DESTINATION bin)
+  install(DIRECTORY assets/freqdb DESTINATION bin)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -245,6 +259,7 @@ if(NESDR_BUILD_TESTS)
     tests/test_decoders.cpp
     tests/test_scan.cpp
     tests/test_cleanup.cpp
+    tests/test_freqdb.cpp
     tests/test_main.cpp
   )
   add_executable(nesdr_tests ${NESDR_TEST_SOURCES})

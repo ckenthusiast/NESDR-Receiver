@@ -20,6 +20,7 @@ int main() {
     test_decoders();
     test_scan();
     test_cleanup();
+    test_freqdb();
 
     std::cout << "Checks: " << g_checks << "  Failures: " << g_failures << "\n";
     return g_failures == 0 ? 0 : 1;

@@ -165,7 +165,8 @@ void SpectrumView::pushWaterfallRow(const SpectrumFrame& frame, const SpectrumVi
 
 SpectrumInteraction SpectrumView::draw(const SpectrumFrame& frame, double vfoHz, float bandwidthHz,
                                        DemodMode mode, SpectrumViewState& state, float height,
-                                       const std::vector<SpectrumFlag>& flags) {
+                                       const std::vector<SpectrumFlag>& flags,
+                                       const std::vector<SpectrumFlag>& dbLabels) {
     SpectrumInteraction hit;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -295,6 +296,20 @@ SpectrumInteraction SpectrumView::draw(const SpectrumFrame& frame, double vfoHz,
         float tx = x + 6.0f;
         if (tx + ts.x > plotX1) tx = x - 6.0f - ts.x;
         dl->AddText(ImVec2(tx, p0.y + 1.0f), IM_COL32(240, 220, 150, 255), flag.label.c_str());
+    }
+
+    float lastDbX = -1000.0f;
+    for (const auto& lab : dbLabels) {
+        const float x = hzToX(lab.frequencyHz, plotX0, plotX1, frame, state);
+        if (x < plotX0 || x > plotX1) continue;
+        const ImVec2 ts = ImGui::CalcTextSize(lab.label.c_str());
+        float tx = x - ts.x * 0.5f;
+        if (tx < plotX0) tx = plotX0;
+        if (tx + ts.x > plotX1) tx = plotX1 - ts.x;
+        if (tx < lastDbX + 6.0f) continue;
+        dl->AddLine(ImVec2(x, plotY1 - 10.0f), ImVec2(x, plotY1), IM_COL32(120, 190, 210, 140), 1.0f);
+        dl->AddText(ImVec2(tx, plotY1 - 24.0f), IM_COL32(150, 206, 220, 210), lab.label.c_str());
+        lastDbX = tx + ts.x;
     }
 
     static int dragEdge = 0;  // -1 left, +1 right

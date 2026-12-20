@@ -2,6 +2,7 @@
 
 #include "bookmarks/bookmark_store.hpp"
 #include "decode/decoder_hub.hpp"
+#include "freqdb/freq_db.hpp"
 #include "dsp/cleanup.hpp"
 #include "dsp/demodulator.hpp"
 #include "scanner/band_sweep.hpp"
@@ -188,6 +189,10 @@ public:
     std::vector<ScanSignal> currentScanSignals() const;
     void tuneSignal(const ScanSignal& s);
 
+    FrequencyDatabase& freqDb() { return freqDb_; }
+    const FrequencyDatabase& freqDb() const { return freqDb_; }
+    void seedDemoScanHistory();
+
 private:
     void worker();
     void applyHardware();
@@ -266,6 +271,7 @@ private:
     ScanHistoryStore history_;
     ScanSession session_;
     mutable std::mutex histMu_;
+    FrequencyDatabase freqDb_;
 
     bool autoActive_ = false;
     bool autoPaused_ = false;

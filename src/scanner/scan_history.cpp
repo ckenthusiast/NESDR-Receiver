@@ -64,7 +64,10 @@ nlohmann::json signalJson(const ScanSignal& s) {
             {"bandwidthHz", s.bandwidthHz},
             {"mode", demodModeName(s.mode)},
             {"category", utf8Safe(s.category)},
-            {"decoded", utf8Safe(s.decoded)}};
+            {"decoded", utf8Safe(s.decoded)},
+            {"dbLabel", utf8Safe(s.dbLabel)},
+            {"dbDescription", utf8Safe(s.dbDescription)},
+            {"dbCategory", utf8Safe(s.dbCategory)}};
 }
 
 bool readJsonFile(const std::filesystem::path& path, nlohmann::json& j) {
@@ -103,6 +106,9 @@ ScanSignal signalFromJson(const nlohmann::json& j) {
     s.mode = modeFromName(j.value("mode", "NFM"));
     s.category = j.value("category", "Unknown");
     s.decoded = j.value("decoded", "");
+    s.dbLabel = j.value("dbLabel", "");
+    s.dbDescription = j.value("dbDescription", "");
+    s.dbCategory = j.value("dbCategory", "");
     return s;
 }
 
@@ -199,6 +205,9 @@ void ScanHistoryStore::mergeMaster(const ScanSignal& signal) {
         if (!signal.decoded.empty()) e.decoded = signal.decoded;
         if (!signal.category.empty()) e.category = signal.category;
         if (!signal.channelName.empty()) e.channelName = signal.channelName;
+        if (!signal.dbLabel.empty()) e.dbLabel = signal.dbLabel;
+        if (!signal.dbDescription.empty()) e.dbDescription = signal.dbDescription;
+        if (!signal.dbCategory.empty()) e.dbCategory = signal.dbCategory;
         saveMaster();
         return;
     }
@@ -237,6 +246,9 @@ void ScanHistoryStore::record(ScanSession& session, ScanSignal signal) {
         }
         if (signal.snrDb > e.snrDb) e.snrDb = signal.snrDb;
         if (!signal.decoded.empty()) e.decoded = signal.decoded;
+        if (!signal.dbLabel.empty()) e.dbLabel = signal.dbLabel;
+        if (!signal.dbDescription.empty()) e.dbDescription = signal.dbDescription;
+        if (!signal.dbCategory.empty()) e.dbCategory = signal.dbCategory;
         merged = true;
         signal = e;
         break;
@@ -292,7 +304,8 @@ std::vector<ScanSignal> ScanHistoryStore::filtered(const std::vector<ScanSignal>
         if (!category.empty() && category != "All" && s.category != category) continue;
         if (!q.empty()) {
             const std::string blob = lower(s.wavelength + " " + s.bandName + " " + s.channelName + " " + s.category +
-                                           " " + s.decoded + " " + std::to_string(s.frequencyHz / 1e6));
+                                           " " + s.decoded + " " + s.dbLabel + " " + s.dbDescription + " " +
+                                           std::to_string(s.frequencyHz / 1e6));
             if (blob.find(q) == std::string::npos) continue;
         }
         out.push_back(s);

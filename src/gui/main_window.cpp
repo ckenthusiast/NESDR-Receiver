@@ -1,7 +1,9 @@
 #include "gui/main_window.hpp"
 
+#include "freqdb/freq_db.hpp"
 #include "gui/theme.hpp"
 #include "radio/band_plan.hpp"
+#include "scanner/signal_class.hpp"
 #include "record/audio_player.hpp"
 #include "sdr/device_manager.hpp"
 #include "util/frequency.hpp"
@@ -22,6 +24,7 @@
 #include <GL/gl.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -106,7 +109,7 @@ bool MainWindow::init() {
     drawerHeight_ = session_.drawerHeight;
     sidebarWidth_ = session_.sidebarWidth;
     std::snprintf(recPath_, sizeof(recPath_), "%s", session_.recordingsPath.c_str());
-    if (demoV3_) {
+    if (demoV3_ || demoV4_) {
         session_.windowW = 1440;
         session_.windowH = 900;
     }
@@ -131,7 +134,7 @@ bool MainWindow::init() {
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
-    if (demoV3_) {
+    if (demoV3_ || demoV4_) {
         session_.windowW = 1440;
         session_.windowH = 900;
         session_.drawerOpen = true;
@@ -178,6 +181,22 @@ bool MainWindow::init() {
         sidebarTab_ = 0;
         radio_.startDemoAutomation();
         demoStage_ = 1;
+    }
+    if (demoV4_) {
+        radio_.setSourceKind(SourceKind::Simulated);
+        drawerOpen_ = true;
+        drawerTab_ = 0;
+        drawerHeight_ = 246.0f;
+        sidebarWidth_ = 470.0f;
+        sidebarTab_ = 0;
+        dbLabelsOn_ = true;
+        explainerExpanded_ = false;
+        if (const BandPlan* band = findBandPlan("eu-2m")) radio_.applyBand(*band);
+        radio_.setVfo(144.800e6, true);
+        radio_.seedDemoScanHistory();
+        scanView_ = 0;
+        demoStage_ = 1;
+        demoStarted_ = glfwGetTime();
     }
     view_.dbMin = radio_.spectrumConfig().dbMin;
     view_.dbMax = radio_.spectrumConfig().dbMax;
@@ -265,6 +284,7 @@ void MainWindow::frame() {
     radio_.tickScanner();
     radio_.tickSeekScan();
     radio_.tickAutomation();
+    radio_.freqDb().pollEibiSync();
     tickDemo();
 
     if (!ImGui::GetIO().WantTextInput) {
@@ -298,7 +318,7 @@ void MainWindow::frame() {
     const float drawerH = drawerOpen_ ? drawerHeight_ : 0.0f;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float bodyH = std::max(180.0f, avail.y - statusH - drawerH - (drawerOpen_ ? 8.0f : 0.0f));
-    sidebarWidth_ = std::clamp(sidebarWidth_, 300.0f, 520.0f);
+    sidebarWidth_ = std::clamp(sidebarWidth_, 300.0f, 560.0f);
 
     ImGui::BeginChild("spectrum", ImVec2(avail.x - sidebarWidth_ - 8.0f, bodyH), true);
     drawSpectrum();
@@ -472,9 +492,42 @@ void MainWindow::drawSpectrum() {
         f.index = i;
         flags.push_back(f);
     }
+    ImGui::Checkbox("DB Labels", &dbLabelsOn_);
+    ImGui::SameLine();
+    ImGui::TextDisabled("Known spots and allocations in view");
+    std::vector<SpectrumFlag> dbLabels;
+    if (dbLabelsOn_) {
+        const auto frame = radio_.spectrum();
+        const double half = frame.sampleRate * 0.5;
+        const double vis0 = frame.centerHz - half;
+        const double vis1 = frame.centerHz + half;
+        auto consider = [&](const FreqEntry& e) {
+            if (!FrequencyDatabase::regionVisible(e.region, radio_.region()) && e.layer != FreqLayer::User) return;
+            const double hz = e.range ? 0.5 * (e.startHz + e.endHz) : e.frequencyHz;
+            if (e.range) {
+                if (e.endHz < vis0 || e.startHz > vis1) return;
+            } else if (hz < vis0 || hz > vis1) {
+                return;
+            }
+            // Prefer spot labels. Wide allocations only appear when the view is narrow enough to read them.
+            if (e.range && (e.endHz - e.startHz) > frame.sampleRate * 0.85) return;
+            SpectrumFlag f;
+            f.frequencyHz = e.range ? std::clamp(hz, std::max(vis0, e.startHz), std::min(vis1, e.endHz)) : hz;
+            f.label = e.label;
+            f.index = -1;
+            dbLabels.push_back(std::move(f));
+        };
+        for (const auto& e : radio_.freqDb().userLabels()) consider(e);
+        for (const auto& e : radio_.freqDb().spots()) consider(e);
+        if (dbLabels.size() < 8) {
+            for (const auto& e : radio_.freqDb().allocations()) consider(e);
+        }
+        std::sort(dbLabels.begin(), dbLabels.end(),
+                  [](const SpectrumFlag& a, const SpectrumFlag& b) { return a.frequencyHz < b.frequencyHz; });
+    }
     const float h = ImGui::GetContentRegionAvail().y;
     auto hit = spectrumView_.draw(radio_.spectrum(), radio_.vfoHz(), radio_.demod().bandwidthHz, radio_.demod().mode,
-                                  view_, h, flags);
+                                  view_, h, flags, dbLabels);
     if (hit.flagClicked && hit.flagIndex >= 0 && hit.flagIndex < static_cast<int>(bms.size())) {
         tuneBookmark(bms[static_cast<size_t>(hit.flagIndex)]);
     } else if (hit.bandwidthChanged) {
@@ -515,6 +568,7 @@ void MainWindow::drawSidebar() {
 }
 
 void MainWindow::drawBasic() {
+    ImGui::BeginChild("basic_scroll", ImVec2(0, 0), false);
     ImGui::TextUnformatted("Region");
     const Region regions[] = {Region::UkEu, Region::UsNa, Region::All};
     for (int i = 0; i < 3; ++i) {
@@ -525,32 +579,27 @@ void MainWindow::drawBasic() {
         if (on) ImGui::PopStyleColor();
     }
 
-    if (ImGui::Button("Scan All Bands", ImVec2(-1, 0))) {
+    const float half = (ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f;
+    if (ImGui::Button("Scan All Bands", ImVec2(half, 0))) {
         radio_.startAllBandScan();
         drawerOpen_ = true;
         drawerTab_ = 0;
         scanView_ = 0;
     }
-    if (ImGui::Button("Full Spectrum (HF to L-band)", ImVec2(-1, 0))) {
+    ImGui::SameLine();
+    if (ImGui::Button("Full Spectrum", ImVec2(-1, 0))) {
         radio_.startFullSpectrumScan();
         drawerOpen_ = true;
         drawerTab_ = 0;
     }
     bool watch = radio_.continuousWatch();
-    if (ImGui::Checkbox("Continuous Watch / Auto-Rescan", &watch)) radio_.setContinuousWatch(watch);
-    if (ImGui::Button("Hunt Digital Signals", ImVec2(-1, 0))) {
+    if (ImGui::Checkbox("Continuous Watch", &watch)) radio_.setContinuousWatch(watch);
+    ImGui::SameLine();
+    if (ImGui::Button("Hunt Digital")) {
         radio_.startDigitalHunt();
         drawerOpen_ = true;
         drawerTab_ = 3;
     }
-    bool cleanBasic = radio_.clean().autoClean;
-    if (ImGui::Checkbox("Auto Clean##basic", &cleanBasic)) {
-        auto c = radio_.clean();
-        c.autoClean = cleanBasic;
-        radio_.setClean(c);
-    }
-    ImGui::SameLine();
-    ImGui::TextUnformatted(radio_.cleanStatus().badge.c_str());
 
     auto bands = bandPlansFor(radio_.region());
     std::vector<const char*> names;
@@ -560,7 +609,6 @@ void MainWindow::drawBasic() {
         names.push_back(bands[static_cast<size_t>(i)].name.c_str());
         if (bands[static_cast<size_t>(i)].id == radio_.activeBandId()) current = i;
     }
-    ImGui::Text("Band: %s", bands.empty() ? "-" : bands[static_cast<size_t>(current)].name.c_str());
     ImGui::PushItemWidth(-1.0f);
     if (!names.empty() && ImGui::BeginCombo("##band", bands[static_cast<size_t>(current)].name.c_str())) {
         for (int i = 0; i < static_cast<int>(bands.size()); ++i) {
@@ -573,27 +621,24 @@ void MainWindow::drawBasic() {
         ImGui::EndCombo();
     }
     ImGui::PopItemWidth();
-    if (const BandPlan* b = findBandPlan(radio_.activeBandId())) {
-        ImGui::TextWrapped("%.3f-%.3f MHz  step %.2f kHz  %s  %.0f us", b->startHz / 1e6, b->endHz / 1e6,
-                           b->stepHz / 1e3, demodModeName(b->mode), b->deemphasisUs);
-    }
-
-    ImGui::Spacing();
-    if (ImGui::Button("Seek -", ImVec2(90, 0))) radio_.startSeek(-1);
+    if (ImGui::Button("Seek -", ImVec2(70, 0))) radio_.startSeek(-1);
     ImGui::SameLine();
-    if (ImGui::Button("Seek +", ImVec2(90, 0))) radio_.startSeek(1);
+    if (ImGui::Button("Seek +", ImVec2(70, 0))) radio_.startSeek(1);
     ImGui::SameLine();
-    if (ImGui::Button("Scan Band", ImVec2(-1, 0))) {
+    if (ImGui::Button("Scan Band")) {
         radio_.stopAutomation();
         radio_.startBandScan();
         drawerOpen_ = true;
         drawerTab_ = 0;
     }
-    float snr = radio_.seekSnrDb();
-    if (ImGui::SliderFloat("Seek SNR", &snr, 4.0f, 30.0f, "%.0f dB")) radio_.setSeekSnrDb(snr);
-    if (ImGui::Button("Lockout / Skip")) radio_.addLockout(radio_.vfoHz());
+    ImGui::SameLine();
+    if (ImGui::Button("Lockout")) radio_.addLockout(radio_.vfoHz());
     ImGui::SameLine();
     if (ImGui::Button("* Save")) saveBookmark();
+
+    drawExplainer();
+    float snr = radio_.seekSnrDb();
+    if (ImGui::SliderFloat("Seek SNR", &snr, 4.0f, 30.0f, "%.0f dB")) radio_.setSeekSnrDb(snr);
 
     ImGui::Spacing();
     const bool wav = radio_.audioRecorder().recording();
@@ -618,12 +663,13 @@ void MainWindow::drawBasic() {
 
     ImGui::Separator();
     ImGui::TextUnformatted("Favourites");
-    ImGui::BeginChild("favs", ImVec2(0, 0), false);
+    ImGui::BeginChild("favs", ImVec2(0, 72), false);
     for (const auto& b : radio_.bookmarks().favourites()) {
         char lab[96];
         std::snprintf(lab, sizeof(lab), "%s   %.4f", b.name.c_str(), b.frequencyHz / 1e6);
         if (ImGui::Selectable(lab)) tuneBookmark(b);
     }
+    ImGui::EndChild();
     ImGui::EndChild();
 }
 
@@ -871,6 +917,7 @@ void MainWindow::drawDrawer() {
                     rows = sessions[static_cast<size_t>(scanSession_)].signals;
                 }
             }
+            for (auto& row : rows) radio_.freqDb().enrich(row, radio_.region());
             rows = ScanHistoryStore::filtered(rows, scanCategory_, scanQuery_);
             rows = ScanHistoryStore::sorted(std::move(rows), static_cast<ScanSort>(scanSort_));
             if (ImGui::Button("Export CSV")) {
@@ -882,8 +929,9 @@ void MainWindow::drawDrawer() {
             }
             ImGui::SameLine();
             ImGui::Text("%d signals", static_cast<int>(rows.size()));
-            if (ImGui::BeginTable("scanhist", 9, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
+            if (ImGui::BeginTable("scanhist", 10, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
                 ImGui::TableSetupColumn("MHz");
+                ImGui::TableSetupColumn("Label");
                 ImGui::TableSetupColumn("Wave");
                 ImGui::TableSetupColumn("Band");
                 ImGui::TableSetupColumn("Content");
@@ -897,7 +945,21 @@ void MainWindow::drawDrawer() {
                     const auto& h = rows[static_cast<size_t>(i)];
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    ImGui::Text("%.4f", h.frequencyHz / 1e6);
+                    ImGui::PushID(i);
+                    const bool selected = scanSelected_ == i;
+                    char freqLab[32];
+                    std::snprintf(freqLab, sizeof(freqLab), "%.4f", h.frequencyHz / 1e6);
+                    if (ImGui::Selectable(freqLab, selected,
+                                          ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
+                        scanSelected_ = i;
+                        radio_.tuneSignal(h);
+                    }
+                    if (ImGui::IsItemHovered() && !h.dbDescription.empty()) {
+                        ImGui::SetTooltip("%s\n%s", h.dbLabel.c_str(), h.dbDescription.c_str());
+                    }
+                    ImGui::PopID();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(h.dbLabel.empty() ? "-" : h.dbLabel.c_str());
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(h.wavelength.c_str());
                     ImGui::TableNextColumn();
@@ -936,6 +998,13 @@ void MainWindow::drawDrawer() {
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
+            }
+            if (scanSelected_ >= 0 && scanSelected_ < static_cast<int>(rows.size())) {
+                const auto& sel = rows[static_cast<size_t>(scanSelected_)];
+                ImGui::Separator();
+                ImGui::TextWrapped("%s  —  %s", sel.dbLabel.empty() ? "Unlabelled hit" : sel.dbLabel.c_str(),
+                                   sel.dbDescription.empty() ? "No database explanation for this hit yet."
+                                                             : sel.dbDescription.c_str());
             }
             ImGui::EndTabItem();
         }
@@ -1108,6 +1177,13 @@ void MainWindow::drawDrawer() {
             }
             ImGui::EndTabItem();
         }
+        ImGuiTabItemFlags dbFlags = (forceTab && wantTab == 4) ? ImGuiTabItemFlags_SetSelected : 0;
+        if (ImGui::BeginTabItem("Frequency DB", nullptr, dbFlags)) {
+            drawerTab_ = 4;
+            drawerPicked_ = true;
+            drawFreqBrowser();
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
         if (drawerForce_ >= 0) {
             drawerTab_ = drawerForce_;
@@ -1140,6 +1216,31 @@ void MainWindow::drawScanBar() {
 }
 
 void MainWindow::tickDemo() {
+    if (demoV4_) {
+        namespace fs = std::filesystem;
+        if (demoStage_ == 1 && glfwGetTime() - demoStarted_ > 1.2) {
+            drawerTab_ = 0;
+            drawerForce_ = 0;
+            drawerPicked_ = false;
+            drawerOpen_ = true;
+            scanSelected_ = 0;
+            std::ofstream("/tmp/nesdr-v4-explainer-ready") << "ready\n";
+            demoStage_ = 2;
+        }
+        if (demoStage_ == 2 && fs::exists("/tmp/nesdr-v4-show-freqdb")) {
+            drawerTab_ = 4;
+            drawerForce_ = 4;
+            drawerPicked_ = false;
+            drawerOpen_ = true;
+            drawerHeight_ = 400.0f;
+            freqQuery_[0] = 0;
+            freqCategory_ = "All";
+            freqLayer_ = "EiBi";
+            std::ofstream("/tmp/nesdr-v4-freqdb-ready") << "ready\n";
+            demoStage_ = 3;
+        }
+        return;
+    }
     if (!demoV3_) return;
     namespace fs = std::filesystem;
     if (demoStage_ == 1 && !radio_.automationActive()) {
@@ -1172,6 +1273,246 @@ void MainWindow::drawStatus() {
                 radio_.bandScanning() ? "SCAN" : "");
     ImGui::SameLine(ImGui::GetWindowWidth() - 150);
     if (ImGui::Button(drawerOpen_ ? "Hide drawer" : "Show drawer")) drawerOpen_ = !drawerOpen_;
+}
+
+void MainWindow::applyRecommended(const FreqEntry& entry) {
+    auto cfg = radio_.demod();
+    if (!entry.recommendedMode.empty()) cfg.mode = demodModeFromName(entry.recommendedMode);
+    if (entry.recommendedBandwidthHz > 0.0f) cfg.bandwidthHz = entry.recommendedBandwidthHz;
+    radio_.setDemod(cfg);
+    auto tog = radio_.decoderToggles();
+    if (entry.recommendedDecoder == "RDS") tog.rds = true;
+    if (entry.recommendedDecoder == "CW") tog.cw = true;
+    if (entry.recommendedDecoder == "APRS") tog.aprs = true;
+    if (entry.recommendedDecoder == "POCSAG") tog.pocsag = true;
+    if (entry.recommendedDecoder == "RTTY") tog.rtty = true;
+    if (entry.recommendedDecoder == "ADS-B") tog.adsb = true;
+    radio_.setDecoderToggles(tog);
+}
+
+void MainWindow::openLabelEditor(double hz, const std::string& existingId) {
+    labelHz_ = hz;
+    labelId_[0] = 0;
+    labelName_[0] = 0;
+    labelCategory_[0] = 0;
+    labelNotes_[0] = 0;
+    labelExplain_[0] = 0;
+    const auto users = radio_.freqDb().userLabels();
+    const FreqEntry* found = nullptr;
+    for (const auto& e : users) {
+        if (!existingId.empty() && e.id == existingId) found = &e;
+        else if (existingId.empty() && !e.range && std::fabs(e.frequencyHz - hz) <= e.toleranceHz) found = &e;
+    }
+    if (!found) {
+        const auto hit = radio_.freqDb().lookup(hz, radio_.region());
+        if (const FreqEntry* best = hit.best()) {
+            std::snprintf(labelName_, sizeof(labelName_), "%s", best->label.c_str());
+            std::snprintf(labelCategory_, sizeof(labelCategory_), "%s", best->category.c_str());
+            std::snprintf(labelExplain_, sizeof(labelExplain_), "%s", best->description.c_str());
+        }
+    } else {
+        std::snprintf(labelId_, sizeof(labelId_), "%s", found->id.c_str());
+        std::snprintf(labelName_, sizeof(labelName_), "%s", found->label.c_str());
+        std::snprintf(labelCategory_, sizeof(labelCategory_), "%s", found->category.c_str());
+        std::snprintf(labelNotes_, sizeof(labelNotes_), "%s", found->notes.c_str());
+        std::snprintf(labelExplain_, sizeof(labelExplain_), "%s", found->description.c_str());
+        labelHz_ = found->frequencyHz > 0.0 ? found->frequencyHz : hz;
+    }
+    if (labelCategory_[0] == 0) std::snprintf(labelCategory_, sizeof(labelCategory_), "%s", "Utility");
+    labelPopupOpen_ = true;
+}
+
+void MainWindow::drawLabelPopup() {
+    if (labelPopupOpen_) {
+        ImGui::OpenPopup("Label / Edit");
+        labelPopupOpen_ = false;
+    }
+    if (ImGui::BeginPopupModal("Label / Edit", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Frequency %.6f MHz", labelHz_ / 1e6);
+        ImGui::InputText("Label", labelName_, sizeof(labelName_));
+        ImGui::InputText("Category", labelCategory_, sizeof(labelCategory_));
+        ImGui::InputText("Notes", labelNotes_, sizeof(labelNotes_));
+        ImGui::InputTextMultiline("Explanation", labelExplain_, sizeof(labelExplain_), ImVec2(420, 90));
+        if (ImGui::Button("Save label")) {
+            FreqEntry e;
+            e.id = labelId_;
+            e.frequencyHz = labelHz_;
+            e.label = labelName_;
+            e.category = labelCategory_;
+            e.notes = labelNotes_;
+            e.description = labelExplain_[0] ? labelExplain_ : labelNotes_;
+            e.region = "Global";
+            e.toleranceHz = 2500.0;
+            e.recommendedMode = demodModeName(radio_.demod().mode);
+            e.recommendedBandwidthHz = radio_.demod().bandwidthHz;
+            radio_.freqDb().upsertUserLabel(e);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (labelId_[0] && ImGui::Button("Delete")) {
+            radio_.freqDb().removeUserLabel(labelId_);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
+void MainWindow::drawExplainer() {
+    ImGui::Separator();
+    ImGui::TextUnformatted("What Is This Frequency?");
+    const auto hit = radio_.freqDb().lookup(radio_.vfoHz(), radio_.region());
+    const FreqEntry* best = hit.best();
+    if (best) {
+        if (fontUiBold_) ImGui::PushFont(fontUiBold_);
+        ImGui::TextWrapped("%s", best->label.c_str());
+        if (fontUiBold_) ImGui::PopFont();
+        ImGui::TextDisabled("%s  |  %s  |  %s", best->category.c_str(), best->region.c_str(),
+                            wavelengthLabel(radio_.vfoHz()).c_str());
+        if (hit.onAirNow()) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.55f, 1.0f), "ON AIR NOW");
+        }
+        std::string explain = hit.explanation();
+        if (!explainerExpanded_ && explain.size() > 168) explain = explain.substr(0, 165) + "...";
+        ImGui::TextWrapped("%s", explain.c_str());
+        if (ImGui::Button("Apply Mode")) applyRecommended(*best);
+        ImGui::SameLine();
+        if (ImGui::Button("Label / Edit")) openLabelEditor(radio_.vfoHz());
+        ImGui::SameLine();
+        if (ImGui::SmallButton(explainerExpanded_ ? "Less" : "More")) explainerExpanded_ = !explainerExpanded_;
+        if (!best->recommendedMode.empty()) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s %.0f Hz%s%s", best->recommendedMode.c_str(), best->recommendedBandwidthHz,
+                                best->recommendedDecoder.empty() ? "" : "  ",
+                                best->recommendedDecoder.c_str());
+        }
+        if (explainerExpanded_) {
+            int shown = 0;
+            for (const auto& m : hit.matches) {
+                if (shown++ >= 6) break;
+                ImGui::BulletText("%s  [%s]  %s%s", m.label.c_str(), freqLayerName(m.layer).c_str(), m.category.c_str(),
+                                  m.onAirNow ? "  ON AIR NOW" : "");
+            }
+        }
+    } else {
+        ImGui::TextWrapped("No database match yet. Label this frequency to remember what you heard.");
+        if (ImGui::Button("Label / Edit")) openLabelEditor(radio_.vfoHz());
+    }
+    drawLabelPopup();
+}
+
+void MainWindow::drawFreqBrowser() {
+    auto status = radio_.freqDb().eibiStatus();
+    if (ImGui::Button("Sync EiBi Online")) radio_.freqDb().startEibiSync();
+    ImGui::SameLine();
+    if (ImGui::Button("Add Custom Label")) openLabelEditor(radio_.vfoHz());
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(220);
+    if (freqImportPath_[0] == 0) {
+        std::snprintf(freqImportPath_, sizeof(freqImportPath_), "%s",
+                      (radio_.freqDb().userDir() / "import.csv").string().c_str());
+    }
+    ImGui::InputText("##import", freqImportPath_, sizeof(freqImportPath_));
+    ImGui::SameLine();
+    if (ImGui::Button("Import CSV/JSON")) {
+        const auto result = radio_.freqDb().importFile(freqImportPath_);
+        importStatus_ = result.message;
+    }
+    ImGui::TextWrapped("%s", status.message.c_str());
+    if (!importStatus_.empty()) ImGui::TextWrapped("%s", importStatus_.c_str());
+
+    ImGui::SetNextItemWidth(180);
+    ImGui::InputText("Search", freqQuery_, sizeof(freqQuery_));
+    ImGui::SameLine();
+    ImGui::Checkbox("On Air Now only", &freqOnAirOnly_);
+    const char* cats[] = {"All",     "Aviation", "Marine", "Amateur", "Broadcast", "Satellite", "Weather",
+                          "Time Signal", "Utility", "ISM / IoT", "Pager", "Navigation", "Astronomy"};
+    for (int i = 0; i < 13; ++i) {
+        if (i) ImGui::SameLine();
+        const bool on = freqCategory_ == cats[i];
+        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
+        if (ImGui::SmallButton(cats[i])) freqCategory_ = cats[i];
+        if (on) ImGui::PopStyleColor();
+    }
+    const char* layers[] = {"All", "User", "Spot", "Imported", "EiBi", "Allocation"};
+    ImGui::SetNextItemWidth(140);
+    int layerIdx = 0;
+    for (int i = 0; i < 6; ++i) if (freqLayer_ == layers[i]) layerIdx = i;
+    if (ImGui::Combo("Layer", &layerIdx, layers, 6)) freqLayer_ = layers[layerIdx];
+
+    auto rows = radio_.freqDb().browserRows(radio_.region(), freqOnAirOnly_);
+    const std::string q = freqQuery_;
+    std::string ql = q;
+    for (char& c : ql) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::vector<FreqEntry> shown;
+    for (auto& e : rows) {
+        if (freqCategory_ != "All" && e.category != freqCategory_) continue;
+        if (freqLayer_ != "All" && freqLayerName(e.layer) != freqLayer_) continue;
+        if (!ql.empty()) {
+            std::string blob = e.label + " " + e.category + " " + e.region + " " + e.description + " " + e.notes;
+            for (char& c : blob) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            char freq[32];
+            std::snprintf(freq, sizeof(freq), "%.4f", e.frequencyHz / 1e6);
+            if (blob.find(ql) == std::string::npos && std::string(freq).find(ql) == std::string::npos) continue;
+        }
+        shown.push_back(std::move(e));
+    }
+    std::sort(shown.begin(), shown.end(), [](const FreqEntry& a, const FreqEntry& b) {
+        if (a.frequencyHz != b.frequencyHz) return a.frequencyHz < b.frequencyHz;
+        return a.label < b.label;
+    });
+    if (shown.size() > 400) shown.resize(400);
+    ImGui::SameLine();
+    ImGui::Text("%d entries", static_cast<int>(shown.size()));
+    if (ImGui::BeginTable("freqdb", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
+        ImGui::TableSetupColumn("Frequency");
+        ImGui::TableSetupColumn("Label");
+        ImGui::TableSetupColumn("Category");
+        ImGui::TableSetupColumn("Region");
+        ImGui::TableSetupColumn("Layer");
+        ImGui::TableSetupColumn("Explanation");
+        ImGui::TableSetupColumn("Actions");
+        ImGui::TableHeadersRow();
+        for (int i = 0; i < static_cast<int>(shown.size()); ++i) {
+            const auto& e = shown[static_cast<size_t>(i)];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (e.range) ImGui::Text("%.3f-%.3f", e.startHz / 1e6, e.endHz / 1e6);
+            else ImGui::Text("%.4f", e.frequencyHz / 1e6);
+            if (e.onAirNow) {
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.55f, 1), "ON AIR");
+            }
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(e.label.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(e.category.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(e.region.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(freqLayerName(e.layer).c_str());
+            ImGui::TableNextColumn();
+            std::string preview = e.description;
+            if (preview.size() > 90) preview = preview.substr(0, 90) + "...";
+            ImGui::TextUnformatted(preview.c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", e.description.c_str());
+            ImGui::TableNextColumn();
+            ImGui::PushID(i);
+            if (ImGui::SmallButton("Tune")) {
+                applyRecommended(e);
+                radio_.setVfo(e.range ? 0.5 * (e.startHz + e.endHz) : e.frequencyHz, true);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Edit Label")) {
+                openLabelEditor(e.range ? 0.5 * (e.startHz + e.endHz) : e.frequencyHz, e.layer == FreqLayer::User ? e.id : "");
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    drawLabelPopup();
 }
 
 }  // namespace nesdr

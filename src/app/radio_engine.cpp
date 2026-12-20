@@ -33,6 +33,7 @@ RadioEngine::RadioEngine() {
     cleanCfg_.nr = NrMode::Auto;
     demod_.setClean(cleanCfg_);
     afc_ = false;
+    freqDb_.load();
 }
 
 RadioEngine::~RadioEngine() {
@@ -692,7 +693,32 @@ std::string RadioEngine::automationWavelength() const { return wavelengthLabel(v
 
 std::vector<ScanSignal> RadioEngine::currentScanSignals() const {
     std::lock_guard<std::mutex> lock(histMu_);
-    return session_.signals;
+    auto rows = session_.signals;
+    for (auto& s : rows) freqDb_.enrich(s, region_);
+    return rows;
+}
+
+void RadioEngine::seedDemoScanHistory() {
+    std::lock_guard<std::mutex> lock(histMu_);
+    if (!session_.signals.empty()) return;
+    session_ = history_.beginSession("Demo", regionName(region_));
+    const double freqs[] = {144.800e6, 145.500e6, 121.500e6, 100.200e6, 156.800e6};
+    const DemodMode modes[] = {DemodMode::NFM, DemodMode::NFM, DemodMode::AM, DemodMode::WFM, DemodMode::NFM};
+    const char* bands[] = {"2m Amateur", "2m Amateur", "Airband", "FM Broadcast", "Marine VHF"};
+    for (int i = 0; i < 5; ++i) {
+        ScanSignal s;
+        s.frequencyHz = freqs[i];
+        s.mode = modes[i];
+        s.bandName = bands[i];
+        s.peakDbfs = -28.0f - static_cast<float>(i) * 3.0f;
+        s.snrDb = 22.0f - static_cast<float>(i);
+        s.sUnit = sUnitLabel(s.peakDbfs);
+        s.wavelength = wavelengthLabel(s.frequencyHz);
+        s.bandwidthHz = defaultBandwidth(s.mode);
+        s.category = contentCategory(s.frequencyHz, s.mode, s.bandName, "");
+        freqDb_.enrich(s, region_);
+        history_.record(session_, s);
+    }
 }
 
 void RadioEngine::tuneSignal(const ScanSignal& s) {
@@ -851,6 +877,7 @@ void RadioEngine::recordDwell(const ScanSignal& seed) {
     }
     s.decoded = decoded;
     s.category = contentCategory(s.frequencyHz, s.mode, s.bandName, s.decoded);
+    freqDb_.enrich(s, region_);
     s.mode = demod().mode;
     const float occupied = occupiedBandwidthHz(spectrum(), s.frequencyHz);
     const float demodBw = demod().bandwidthHz;

@@ -49,7 +49,8 @@ public:
 
     void setPalette(WaterfallPalette p);
     SpectrumInteraction draw(const SpectrumFrame& frame, double vfoHz, float bandwidthHz, DemodMode mode,
-                             SpectrumViewState& state, float height, const std::vector<SpectrumFlag>& flags = {});
+                             SpectrumViewState& state, float height, const std::vector<SpectrumFlag>& flags = {},
+                             const std::vector<SpectrumFlag>& dbLabels = {});
 
 private:
     void ensureTexture(int width);

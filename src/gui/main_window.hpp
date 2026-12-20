@@ -20,6 +20,7 @@ public:
     bool init();
     void run();
     void setDemoV3(bool on) { demoV3_ = on; }
+    void setDemoV4(bool on) { demoV4_ = on; }
 
 private:
     void frame();
@@ -33,6 +34,11 @@ private:
     void drawDrawer();
     void drawStatus();
     void drawScanBar();
+    void drawExplainer();
+    void drawFreqBrowser();
+    void drawLabelPopup();
+    void openLabelEditor(double hz, const std::string& existingId = {});
+    void applyRecommended(const struct FreqEntry& entry);
     void tickDemo();
     void persist();
     void saveBookmark();
@@ -89,6 +95,23 @@ private:
     int scanSession_ = 0;
     std::string scanCategory_ = "All";
     std::string msgProtocol_ = "All";
+    bool demoV4_ = false;
+    bool dbLabelsOn_ = true;
+    bool explainerExpanded_ = false;
+    bool labelPopupOpen_ = false;
+    char labelName_[96] = {};
+    char labelCategory_[48] = {};
+    char labelNotes_[160] = {};
+    char labelExplain_[512] = {};
+    char labelId_[64] = {};
+    double labelHz_ = 0.0;
+    char freqQuery_[64] = {};
+    char freqImportPath_[512] = {};
+    std::string freqCategory_ = "All";
+    std::string freqLayer_ = "All";
+    bool freqOnAirOnly_ = false;
+    int scanSelected_ = -1;
+    std::string importStatus_;
 };
 
 }  // namespace nesdr
