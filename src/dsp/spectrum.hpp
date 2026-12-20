@@ -35,6 +35,7 @@ public:
     const SpectrumConfig& config() const { return cfg_; }
 
     void push(const Complex* iq, size_t n);
+    void clear();
     SpectrumFrame snapshot() const;
 
 private:

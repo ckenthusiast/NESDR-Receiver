@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
@@ -136,33 +138,37 @@ void test_tv() {
     const auto dir = std::filesystem::temp_directory_path() / "nesdr-tv-test";
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
+    const auto store = dir / "dvbt_channels.json";
+    {
+        std::ofstream out(store);
+        out << "{\n  \"channels\": [\n"
+               "    {\"channel\": 21, \"frequency_hz\": 474000000, \"service_id\": 4222, "
+               "\"video_pid\": 101, \"audio_pid\": 102, \"name\": \"BBC ONE Wales\", "
+               "\"provider\": \"BBC\", \"multiplex\": \"PSB1\"}\n  ]\n}\n";
+    }
+    const auto before = std::filesystem::file_size(store);
     DvbtEngine dvbt;
-    dvbt.setStorePath(dir / "dvbt_channels.json");
-    check(dvbt.enter(true), "simulated DVB-T starts");
+    dvbt.setStorePath(store);
+    check(dvbt.enter(), "DVB-T starts without inventing channels");
+    check(dvbt.loadChannels(), "saved Freeview channels load");
+    check(dvbt.services().size() == 1 && dvbt.services().front().name == "BBC ONE Wales",
+          "loaded channel list keeps the real Freeview service");
     dvbt.startScan(false);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
-    while (dvbt.status().scanning && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    check(!dvbt.status().scanning, "scan without a DVB frontend does not start");
+    check(std::filesystem::file_size(store) == before, "scan without hardware leaves dvbt_channels.json unchanged");
+    {
+        std::ifstream in(store);
+        std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        check(json.find("BBC ONE Wales") != std::string::npos && json.find("4222") != std::string::npos,
+              "saved Freeview channels survive a scan attempt with no frontend");
+        check(json.find("PSB1 BBC A") == std::string::npos, "channel file is not replaced with retired fake multiplexes");
     }
-    check(!dvbt.status().scanning, "simulated Freeview scan finishes");
-    const auto services = dvbt.services();
-    bool bbc = false, itv = false, film4 = false;
-    for (const auto& svc : services) {
-        if (svc.name == "BBC One") bbc = true;
-        if (svc.name == "ITV1") itv = true;
-        if (svc.name == "Film4") film4 = true;
-    }
-    check(bbc && itv && film4, "simulated scan finds BBC One, ITV1 and Film4");
+    check(!dvbt.play("BBC ONE Wales"), "playback without a DVB frontend does not start");
     check(dvbt.saveChannels(), "DVB-T channel list saves");
     DvbtEngine loaded;
-    loaded.setStorePath(dir / "dvbt_channels.json");
+    loaded.setStorePath(store);
     check(loaded.loadChannels(), "DVB-T channel list loads");
-    check(loaded.services().size() == services.size(), "DVB-T channel JSON round-trip keeps every service");
-    check(dvbt.play("BBC One"), "simulated DVB-T playback starts");
-    dvbt.tick();
-    std::vector<uint8_t> frame;
-    int w = 0, h = 0;
-    check(dvbt.copyFrame(frame, w, h) && w == 640 && h == 360, "simulated DVB-T produces a 640x360 frame");
+    check(loaded.services().size() == 1, "DVB-T channel JSON round-trip keeps the real service");
     dvbt.leave();
 
     AnalogTvDecoder pal;
@@ -208,21 +214,9 @@ void test_tv() {
 #endif
     DvbtEngine restart;
     restart.setStorePath(dir / "dvbt_restart.json");
-    check(restart.enter(true), "simulated DVB-T restarts for playback teardown");
-    restart.startScan(false);
-    const auto restartDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
-    while (restart.status().scanning && std::chrono::steady_clock::now() < restartDeadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    check(restart.play("BBC One"), "simulated playback starts before teardown");
-    restart.setVolume(0.5f, false);
-    restart.tick();
-    float pcm[480];
-    restart.pullAudio(pcm, 480);
-    float peak = 0.0f;
-    for (float sample : pcm) peak = std::max(peak, std::fabs(sample));
-    check(peak > 0.001f && peak <= 0.5f, "DVB-T audio applies volume");
+    check(restart.enter(), "DVB-T engine opens for playback teardown");
     restart.setVolume(0.5f, true);
+    float pcm[480];
     restart.pullAudio(pcm, 480);
     bool silent = true;
     for (float sample : pcm) silent = silent && sample == 0.0f;
@@ -232,9 +226,7 @@ void test_tv() {
         restart.stopPlayback();
         const auto stopMs =
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stopAt).count();
-        check(stopMs < 500, "simulated DVB-T stopPlayback returns within 500 ms");
-        check(restart.play("BBC One"), "simulated DVB-T playback restarts");
-        restart.tick();
+        check(stopMs < 500, "DVB-T stopPlayback returns within 500 ms");
     }
     restart.leave();
 

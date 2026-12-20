@@ -22,4 +22,4 @@ interface is bound to WinUSB rather than a DVB-T driver.
 NESDR Receiver also needs `rtlsdr.dll` (and usually `libusb-1.0.dll`) next to
 `nesdr-receiver.exe` or on `PATH`. Pre-built RTL-SDR Windows packages are
 available from the osmocom / rtl-sdr project. The application starts without
-the DLL and falls back to the simulated source and IQ replay.
+the DLL, stays disconnected, and can still replay IQ files.

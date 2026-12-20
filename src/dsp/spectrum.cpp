@@ -75,6 +75,15 @@ void SpectrumAnalyzer::compute() {
     ++generation_;
 }
 
+void SpectrumAnalyzer::clear() {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::fill(fifo_.begin(), fifo_.end(), Complex(0.0f, 0.0f));
+    std::fill(avg_.begin(), avg_.end(), -140.0f);
+    std::fill(peak_.begin(), peak_.end(), -140.0f);
+    fifoFill_ = 0;
+    ++generation_;
+}
+
 SpectrumFrame SpectrumAnalyzer::snapshot() const {
     std::lock_guard<std::mutex> lock(mu_);
     SpectrumFrame f;

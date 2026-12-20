@@ -10,7 +10,6 @@
 namespace nesdr {
 
 RadioEngine::RadioEngine() {
-    sim_ = std::make_unique<SimulatedSource>();
     rtl_ = std::make_unique<RtlSdrSource>(0);
     iq_ = std::make_unique<IqFileSource>();
     demodCfg_.mode = DemodMode::WFM;
@@ -46,8 +45,8 @@ ISdrSource* RadioEngine::source() {
     switch (sourceKind_) {
         case SourceKind::RtlSdr: return rtl_.get();
         case SourceKind::IqFile: return iq_.get();
-        case SourceKind::Simulated:
-        default: return sim_.get();
+        case SourceKind::None:
+        default: return nullptr;
     }
 }
 
@@ -57,10 +56,20 @@ IqFileSource* RadioEngine::iqSource() {
 
 bool RadioEngine::start() {
     stop();
+    if (sourceKind_ == SourceKind::None) {
+        hardwareConnected_ = false;
+        lastError_ = "No NESDR dongle connected";
+        return false;
+    }
     ISdrSource* src = source();
     if (sourceKind_ == SourceKind::RtlSdr) {
         rtl_ = std::make_unique<RtlSdrSource>(rtlIndex_);
         src = rtl_.get();
+    }
+    if (!src) {
+        hardwareConnected_ = false;
+        lastError_ = "No NESDR dongle connected";
+        return false;
     }
     src->setSampleRate(sampleRate_.load());
     src->setCenterFrequency(centerHz_.load());
@@ -68,7 +77,8 @@ bool RadioEngine::start() {
     if (!src->open()) {
         lastError_ = "Failed to open source";
         if (sourceKind_ == SourceKind::RtlSdr) {
-            lastError_ = rtl_->lastError();
+            lastError_ = rtl_ && !rtl_->lastError().empty() ? rtl_->lastError() : "No NESDR dongle connected";
+            sourceKind_ = SourceKind::None;
         }
         hardwareConnected_ = false;
         return false;
@@ -208,11 +218,13 @@ void RadioEngine::stop() {
     if (worker_.joinable()) {
         worker_.join();
     }
-    if (sim_) sim_->close();
     if (rtl_) rtl_->close();
     if (iq_) iq_->close();
     audioRec_.stop();
     iqRec_.stop();
+    audioBuf_.clear();
+    spectrum_.clear();
+    signalDb_ = -120.0f;
     if (stoppingRtl) {
         hardwareConnected_ = false;
     }
@@ -311,9 +323,6 @@ void RadioEngine::setPpm(int ppm) { ppm_ = ppm; applyHardware(); }
 void RadioEngine::setDirectSampling(DirectSampling mode) {
     direct_ = mode;
     applyHardware();
-    if (sourceKind_ == SourceKind::Simulated) {
-        sim_->setDirectSampling(mode);
-    }
 }
 void RadioEngine::setOffsetTuning(bool on) { offsetTuning_ = on; applyHardware(); }
 
@@ -350,7 +359,7 @@ RadioStatus RadioEngine::status() const {
     st.mode = demodCfg_.mode;
     st.message = lastError_;
     switch (sourceKind_) {
-        case SourceKind::Simulated: st.sourceName = "Simulated SDR"; break;
+        case SourceKind::None: st.sourceName = "No NESDR dongle connected"; break;
         case SourceKind::RtlSdr: st.sourceName = rtl_ ? rtl_->name() : "RTL-SDR"; break;
         case SourceKind::IqFile: st.sourceName = iq_ ? iq_->name() : "IQ File"; break;
     }
@@ -540,42 +549,32 @@ void RadioEngine::worker() {
 }
 
 bool RadioEngine::autoConnect() {
+    if (sourceKind_ == SourceKind::IqFile && running()) return false;
     const auto devices = devices_.listRtlDevices();
     if (!devices.empty()) {
         setSourceKind(SourceKind::RtlSdr, devices.front().index);
         if (running() && sourceKind_ == SourceKind::RtlSdr && hardwareConnected_) {
-            preferSimulated_ = false;
+            lastError_.clear();
             return true;
         }
     }
+    stop();
+    sourceKind_ = SourceKind::None;
     hardwareConnected_ = false;
-    if (sourceKind_ != SourceKind::Simulated || !running()) {
-        setSourceKind(SourceKind::Simulated);
-        if (!running()) start();
-    }
+    lastError_ = "No NESDR dongle connected";
     return false;
 }
 
 void RadioEngine::noteManualSource(SourceKind kind) {
-    if (kind == SourceKind::Simulated) {
-        // Stay on Simulated only when the user chose it while a dongle was live.
-        preferSimulated_ = hardwareConnected_ || sourceKind_ == SourceKind::RtlSdr;
-    } else if (kind == SourceKind::RtlSdr) {
-        preferSimulated_ = false;
-    }
+    (void)kind;
 }
 
 RadioEngine::HotplugAction RadioEngine::fallbackFromRtl(const std::string& message) {
     rtlLost_ = false;
-    preferSimulated_ = false;
     stop();
-    sourceKind_ = SourceKind::Simulated;
+    sourceKind_ = SourceKind::None;
     hardwareConnected_ = false;
-    if (!start()) {
-        lastError_ = message;
-        return HotplugAction::Disconnected;
-    }
-    lastError_ = message;
+    lastError_ = message.empty() ? "No NESDR dongle connected" : message;
     return HotplugAction::Disconnected;
 }
 
@@ -586,9 +585,12 @@ RadioEngine::HotplugAction RadioEngine::pollHotplug() {
     if (sourceKind_ != SourceKind::RtlSdr) {
         rtlLost_ = false;
     } else if (rtlLost_.load()) {
-        return fallbackFromRtl("NESDR disconnected — fell back to Simulated SDR");
+        return fallbackFromRtl("No NESDR dongle connected");
     }
     if (sourceKind_ == SourceKind::IqFile) {
+        return HotplugAction::None;
+    }
+    if (hardwareConnected_ && sourceKind_ == SourceKind::RtlSdr) {
         return HotplugAction::None;
     }
 
@@ -599,9 +601,6 @@ RadioEngine::HotplugAction RadioEngine::pollHotplug() {
     }
     lastHotplug_ = now;
 
-    if (preferSimulated_ || sourceKind_ != SourceKind::Simulated) {
-        return HotplugAction::None;
-    }
     // Device count is a cheap libusb query; full USB strings are read only
     // when a dongle is actually present and we are about to open it.
     if (devices_.rtlDeviceCount() <= 0) {
@@ -617,9 +616,9 @@ RadioEngine::HotplugAction RadioEngine::pollHotplug() {
         lastError_.clear();
         return HotplugAction::Connected;
     }
+    sourceKind_ = SourceKind::None;
     hardwareConnected_ = false;
-    sourceKind_ = SourceKind::Simulated;
-    if (!running()) start();
+    lastError_ = "No NESDR dongle connected";
     return HotplugAction::None;
 }
 

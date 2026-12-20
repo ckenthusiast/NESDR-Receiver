@@ -157,17 +157,18 @@ bool MainWindow::init() {
         session_.drawerOpen = true;
         session_.drawerTab = 0;
         session_.sidebarTab = 0;
-        radio_.setSourceKind(SourceKind::Simulated);
     }
     civilian_.load();
     radio_.applySettings(session_);
     radio_.setRecordingsPath(session_.recordingsPath);
-    if (!radio_.start()) {
-        radio_.setSourceKind(SourceKind::Simulated);
-        radio_.start();
+    drivers_.refresh();
+    if (sdrDriverHeld() || drivers_.switching()) {
+        radio_.setHotplugPaused(true);
+        radio_.releaseHardware();
+    } else {
+        radio_.autoConnect();
     }
-    radio_.autoConnect();
-    sourceIndex_ = radio_.sourceKind() == SourceKind::RtlSdr ? 1 : 0;
+    sourceIndex_ = radio_.sourceKind() == SourceKind::IqFile ? 1 : 0;
 
     if (radio_.bookmarks().all().empty()) {
         Bookmark a;
@@ -191,7 +192,6 @@ bool MainWindow::init() {
 
     audio_.start(-1, [this](float* out, size_t n) { return pullOutputAudio(out, n); });
     if (demoV3_) {
-        radio_.setSourceKind(SourceKind::Simulated);
         drawerOpen_ = true;
         drawerTab_ = 0;
         drawerHeight_ = 400.0f;
@@ -201,7 +201,6 @@ bool MainWindow::init() {
         demoStage_ = 1;
     }
     if (demoV4_) {
-        radio_.setSourceKind(SourceKind::Simulated);
         drawerOpen_ = true;
         drawerTab_ = 0;
         drawerHeight_ = 246.0f;
@@ -217,7 +216,6 @@ bool MainWindow::init() {
         demoStarted_ = glfwGetTime();
     }
     if (demoV5_) {
-        radio_.setSourceKind(SourceKind::Simulated);
         sidebarTab_ = 2;
         sidebarPicked_ = true;
         drawerOpen_ = false;
@@ -228,7 +226,6 @@ bool MainWindow::init() {
         demoStarted_ = glfwGetTime();
     }
     if (demoV6_) {
-        radio_.setSourceKind(SourceKind::Simulated);
         sidebarTab_ = 4;
         sidebarPicked_ = true;
         drawerOpen_ = false;
@@ -328,10 +325,9 @@ void MainWindow::finishSdrSwitch() {
     if (!sdrSwitchPending_ || drivers_.switching()) return;
     sdrSwitchPending_ = false;
     radio_.setHotplugPaused(false);
-    if (!radio_.running()) radio_.start();
     radio_.autoConnect();
-    sourceIndex_ = radio_.sourceKind() == SourceKind::RtlSdr ? 1 : 0;
-    if (dab_.active() && dab_.status().simulated && radio_.hardwareConnected()) {
+    sourceIndex_ = radio_.sourceKind() == SourceKind::IqFile ? 1 : 0;
+    if (dab_.active() && radio_.hardwareConnected()) {
         dab_.leave();
         dab_.enter();
     }
@@ -365,14 +361,18 @@ void MainWindow::drawDriverNotice() {
 void MainWindow::tick() {
     tickTv();
     finishSdrSwitch();
-    // Demo captures stay on the simulated source. IQ replay is left alone.
+    const bool driverHeld = sdrDriverHeld() || drivers_.switching();
+    radio_.setHotplugPaused(driverHeld);
+    // IQ replay is left alone.
     if (demoV3_ || demoV4_ || demoV5_ || demoV6_) return;
     if (radio_.sourceKind() == SourceKind::IqFile) return;
+    // rtlsdr_get_device_count() still reports the dongle while dvb_usb_rtl28xxu owns it.
+    if (driverHeld) return;
 
     const auto action = radio_.pollHotplug();
     if (action == RadioEngine::HotplugAction::Connected) {
-        sourceIndex_ = 1;
-        if (dab_.active() && dab_.status().simulated) {
+        sourceIndex_ = 0;
+        if (dab_.active()) {
             dab_.leave();
             dab_.enter();
         }
@@ -690,7 +690,7 @@ void MainWindow::setMainTab(int tab) {
 
 void MainWindow::enterDabTab() {
     if (dabTabEntered_ && dab_.active()) return;
-    if (!drivers_.dvbtMode() && !radio_.hardwareConnected()) radio_.autoConnect();
+    if (!sdrDriverHeld() && !drivers_.switching() && !radio_.hardwareConnected()) radio_.autoConnect();
     dab_.enter();
     dabTabEntered_ = true;
 }
@@ -814,17 +814,13 @@ void MainWindow::drawBasic() {
 
 void MainWindow::drawAdvanced() {
     ImGui::TextUnformatted("Hardware");
-    const char* sources[] = {"Simulated SDR", "RTL-SDR / NESDR", "IQ file"};
+    const char* sources[] = {"NESDR SMArt v5", "IQ file"};
     ImGui::PushItemWidth(-1.0f);
     ImGui::TextUnformatted("Source");
-    if (ImGui::Combo("##source", &sourceIndex_, sources, 3)) {
+    if (ImGui::Combo("##source", &sourceIndex_, sources, 2)) {
         if (sourceIndex_ == 0) {
-            radio_.noteManualSource(SourceKind::Simulated);
-            radio_.setSourceKind(SourceKind::Simulated);
-        }
-        if (sourceIndex_ == 1) {
             radio_.noteManualSource(SourceKind::RtlSdr);
-            radio_.setSourceKind(SourceKind::RtlSdr, rtlIndex_);
+            if (!sdrDriverHeld() && !drivers_.switching()) radio_.autoConnect();
         }
     }
     auto devices = radio_.devices().listRtlDevices();
@@ -1451,7 +1447,9 @@ void MainWindow::tickDemo() {
 
 void MainWindow::drawStatus() {
     const auto st = radio_.status();
-    const char* badge = radio_.hardwareConnected() ? "NESDR connected" : "Simulated SDR";
+    const char* badge = "No NESDR dongle connected";
+    if (radio_.hardwareConnected()) badge = "NESDR connected";
+    else if (sdrDriverHeld()) badge = "DVB-T driver active — switch to SDR";
     if (st.source == SourceKind::IqFile) badge = "IQ replay";
     ImGui::Text("%s   |   %s   |   centre %.4f MHz   |   noise %.0f dBFS   |   %s%s%s%s", badge, demodModeName(st.mode),
                 st.centerHz / 1e6, radio_.noiseFloorDb(), radio_.seeking() ? "SEEK  " : "",

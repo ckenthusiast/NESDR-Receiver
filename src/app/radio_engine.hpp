@@ -21,7 +21,6 @@
 #include "sdr/device_manager.hpp"
 #include "sdr/iq_file_source.hpp"
 #include "sdr/rtl_sdr_source.hpp"
-#include "sdr/simulated_source.hpp"
 #include "util/ring_buffer.hpp"
 #include "util/types.hpp"
 
@@ -38,7 +37,7 @@ namespace nesdr {
 
 struct RadioStatus {
     bool running = false;
-    SourceKind source = SourceKind::Simulated;
+    SourceKind source = SourceKind::None;
     std::string sourceName;
     double centerHz = 100.0e6;
     double vfoHz = 100.2e6;
@@ -129,8 +128,6 @@ public:
     enum class HotplugAction { None, Connected, Disconnected };
     HotplugAction pollHotplug();
     void noteManualSource(SourceKind kind);
-    bool preferSimulated() const { return preferSimulated_; }
-    void setPreferSimulated(bool on) { preferSimulated_ = on; }
     // Test hook: pretend the streaming dongle reported a USB disconnect.
     void notifyRtlLost() { rtlLost_ = true; }
     HotplugAction fallbackFromRtl(const std::string& message);
@@ -234,10 +231,9 @@ private:
     std::vector<SpectrumPeak> currentPeaks() const;
     void finishScan();
 
-    std::unique_ptr<SimulatedSource> sim_;
     std::unique_ptr<RtlSdrSource> rtl_;
     std::unique_ptr<IqFileSource> iq_;
-    SourceKind sourceKind_ = SourceKind::Simulated;
+    SourceKind sourceKind_ = SourceKind::None;
     int rtlIndex_ = 0;
 
     Demodulator demod_;
@@ -282,7 +278,6 @@ private:
     std::vector<double> lockouts_;
     std::filesystem::path recordingsPath_;
     bool hardwareConnected_ = false;
-    bool preferSimulated_ = false;
     std::atomic<bool> rtlLost_{false};
     std::chrono::steady_clock::time_point lastHotplug_{};
 

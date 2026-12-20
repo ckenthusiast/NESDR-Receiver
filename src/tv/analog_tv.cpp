@@ -201,17 +201,18 @@ AnalogTvEngine::~AnalogTvEngine() { leave(); }
 bool AnalogTvEngine::enter() {
     if (active_.load()) return true;
     if (!radio_) return false;
-    simulated_ = radio_->sourceKind() == SourceKind::Simulated || !radio_->hardwareConnected();
-    if (!simulated_) {
-        if (!radio_->beginTvCapture(visionHz_, 2400000.0)) return false;
-    }
     decoder_.configure(2400000.0, controls_);
     decoder_.reset();
     stop_ = false;
     active_ = true;
+    if (!radio_->hardwareConnected() || !radio_->beginTvCapture(visionHz_, 2400000.0)) {
+        std::lock_guard<std::mutex> lock(mu_);
+        message_ = "Connect NESDR SMArt v5 (SDR mode) for Analogue TV";
+        return true;
+    }
     {
         std::lock_guard<std::mutex> lock(mu_);
-        message_ = simulated_ ? "Simulated PAL test pattern" : "Analogue TV SDR viewer";
+        message_ = "Analogue TV SDR viewer";
     }
     worker_ = std::thread([this] { worker(); });
     return true;
@@ -247,6 +248,14 @@ void AnalogTvEngine::tune(double visionHz) {
 }
 
 void AnalogTvEngine::startScan() {
+    if (!radio_ || !radio_->hardwareConnected() || !radio_->tvCaptureActive()) {
+        scanning_ = false;
+        scanProgress_ = 0.0f;
+        std::lock_guard<std::mutex> lock(mu_);
+        hits_.clear();
+        message_ = "Connect NESDR SMArt v5 (SDR mode) for Analogue TV";
+        return;
+    }
     scanning_ = true;
     scanProgress_ = 0.0f;
     std::lock_guard<std::mutex> lock(mu_);
@@ -269,9 +278,8 @@ void AnalogTvEngine::tick() {
         return;
     }
     tune(presets[index].visionHz);
-    const float score = simulated_ && (presets[index].visionHz > 470e6 && presets[index].visionHz < 480e6) ? 0.8f
-                                                                                                         : syncScore_.load();
-    if (score > 0.35f || (simulated_ && presets[index].visionHz == 471.25e6)) {
+    const float score = syncScore_.load();
+    if (score > 0.35f) {
         AnalogScanHit hit;
         hit.name = presets[index].name;
         hit.visionHz = presets[index].visionHz;
@@ -326,18 +334,12 @@ void AnalogTvEngine::worker() {
             controls = controls_;
         }
         size_t n = 0;
-        if (simulated_) {
-            synthesizePalIq(iq, 2400000.0, 16, simPhase_, simLine_);
-            n = iq.size();
-            simPhase_ += 0.15f;
-            simLine_ += 16;
-            std::this_thread::sleep_for(std::chrono::milliseconds(8));
-        } else if (radio_) {
+        if (radio_) {
             n = radio_->readTvIq(iq.data(), iq.size());
-            if (n == 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                continue;
-            }
+        }
+        if (n == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
         }
         bool frame = false;
         bool locked = false;

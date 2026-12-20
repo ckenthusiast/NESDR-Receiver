@@ -30,98 +30,6 @@ std::string hexEid(uint16_t eid) {
     return buf;
 }
 
-struct SimService {
-    const char* label;
-    const char* codec;
-    int bitrate;
-    int sub;
-    uint32_t sid;
-};
-
-struct SimEnsemble {
-    const char* block;
-    const char* name;
-    const char* eid;
-    const char* area;
-    const SimService* services;
-    int count;
-};
-
-const SimService kBbc[] = {
-    {"BBC Radio 1", "DAB+", 64, 1, 0xC221},
-    {"BBC Radio 2", "DAB+", 64, 2, 0xC222},
-    {"BBC Radio 3", "DAB", 192, 3, 0xC223},
-    {"BBC Radio 4", "DAB", 128, 4, 0xC224},
-    {"Radio 5 Live", "DAB+", 64, 5, 0xC225},
-    {"Radio 5 Extra", "DAB+", 48, 6, 0xC228},
-    {"BBC Radio 6Music", "DAB+", 64, 7, 0xC22B},
-    {"BBC Radio 1Xtra", "DAB+", 64, 8, 0xC22A},
-    {"BBC WorldService", "DAB+", 48, 9, 0xC238},
-    {"BBC AsianNetwork", "DAB+", 64, 10, 0xC236},
-    {"BBC Radio 4Extra", "DAB+", 64, 11, 0xC22C},
-    {"BBC Radio1Anthms", "DAB+", 48, 12, 0xC22D},
-    {"BBC Radio1Dance", "DAB+", 48, 13, 0xC229},
-    {"BBC Radio3Unwind", "DAB+", 48, 14, 0xC22E},
-};
-
-const SimService kD1[] = {
-    {"Classic FM", "DAB", 160, 1, 0xC2A1},
-    {"Absolute Radio", "DAB+", 64, 2, 0xC1C0},
-    {"talkSPORT", "DAB", 64, 3, 0xC0C0},
-    {"Magic Radio", "DAB+", 64, 4, 0xC0C6},
-    {"Heart 80s", "DAB+", 48, 5, 0xC1DC},
-    {"Smooth UK", "DAB+", 64, 6, 0xC6C0},
-    {"Radio X", "DAB+", 64, 7, 0xC4CD},
-    {"Kiss", "DAB+", 64, 8, 0xC5C0},
-    {"LBC", "DAB+", 64, 9, 0xC0C2},
-    {"Heart UK", "DAB+", 64, 10, 0xCFD1},
-    {"Capital UK", "DAB+", 64, 11, 0xC5DA},
-    {"Kisstory", "DAB+", 48, 12, 0xCFE6},
-    {"Gold Radio UK", "DAB+", 48, 13, 0xCEE8},
-    {"LBC News", "DAB+", 48, 14, 0xC8EA},
-    {"GB News Radio", "DAB+", 48, 15, 0xC4F0},
-};
-
-const SimService kSdl[] = {
-    {"Jazz FM", "DAB+", 64, 1, 0xCAD7},
-    {"Talk", "DAB+", 48, 2, 0xCAEB},
-    {"talkSPORT2", "DAB+", 48, 3, 0xC1D8},
-    {"Virgin Radio", "DAB+", 64, 4, 0xC3D8},
-    {"Magic Classical", "DAB+", 64, 5, 0xCDE6},
-    {"Planet Rock", "DAB+", 64, 6, 0xC7D8},
-    {"Absolute 80s", "DAB+", 48, 7, 0xC8D8},
-    {"Times Radio", "DAB+", 64, 8, 0xC0D8},
-    {"Boom Radio UK", "DAB+", 48, 9, 0xC5EF},
-    {"Kerrang!", "DAB+", 48, 10, 0xC6CF},
-    {"Absolute Radio 90s", "DAB+", 48, 11, 0xCAC2},
-    {"Premier Christian", "DAB+", 48, 12, 0xCCD8},
-};
-
-const SimEnsemble kSim[] = {
-    {"12B", "BBC National DAB", "CE15", "UK", kBbc, static_cast<int>(sizeof(kBbc) / sizeof(kBbc[0]))},
-    {"11D", "D1 National", "C181", "UK", kD1, static_cast<int>(sizeof(kD1) / sizeof(kD1[0]))},
-    {"11A", "SDL National", "C1CE", "UK", kSdl, static_cast<int>(sizeof(kSdl) / sizeof(kSdl[0]))},
-};
-
-const SimEnsemble* simForBlock(const std::string& block) {
-    for (const auto& e : kSim) {
-        if (block == e.block) return &e;
-    }
-    return nullptr;
-}
-
-std::string simDls(const std::string& service, int index) {
-    static const char* kLines[] = {
-        "Now playing on %s",
-        "%s — UK DAB multiplex",
-        "Simulated DAB  |  Dynamic Label",
-        "%s with news, music and travel",
-    };
-    char buf[160];
-    std::snprintf(buf, sizeof(buf), kLines[index % 4], service.c_str());
-    return buf;
-}
-
 }  // namespace
 
 class DabIqInput : public InputInterface {
@@ -283,34 +191,30 @@ DabEngine::~DabEngine() {
 bool DabEngine::enter() {
     if (active_.load()) return true;
     if (!radio_) return false;
-    if (!radio_->running() && !radio_->start()) return false;
 
-    simulated_ = radio_->sourceKind() == SourceKind::Simulated || !radio_->hardwareConnected();
     const DabBlock* block = findDabBlock(block_);
     const double hz = block ? block->frequencyHz : 225648000;
-    if (!radio_->beginDabCapture(hz)) return false;
-
     {
         std::lock_guard<std::mutex> lock(mu_);
         status_ = {};
         status_.active = true;
-        status_.simulated = simulated_;
         status_.block = block_;
         status_.frequencyHz = static_cast<int>(hz);
         hits_.clear();
     }
     audio_.clear();
     active_ = true;
-    simStarted_ = nowSec();
-    simDlsAt_ = simStarted_;
 
-    if (simulated_) {
-        loadSimulatedEnsemble(block_);
-        setMessage("Simulated DAB — no dongle decode, UK multiplex data");
-    } else {
-        startHardware();
-        setMessage("DAB receiver running at 2.048 MS/s");
+    if (!radio_->hardwareConnected()) {
+        setMessage("Connect NESDR SMArt v5 to receive DAB / DAB+");
+        return true;
     }
+    if (!radio_->beginDabCapture(hz)) {
+        setMessage("Connect NESDR SMArt v5 to receive DAB / DAB+");
+        return true;
+    }
+    startHardware();
+    setMessage("DAB receiver running at 2.048 MS/s");
     return true;
 }
 
@@ -371,47 +275,7 @@ void DabEngine::tuneBlock(const std::string& block) {
         status_.dls.clear();
         status_.synced = false;
     }
-    if (simulated_) loadSimulatedEnsemble(block_);
-    else tuneHardware(found->frequencyHz);
-}
-
-void DabEngine::loadSimulatedEnsemble(const std::string& block) {
-    std::lock_guard<std::mutex> lock(mu_);
-    status_.services.clear();
-    status_.ensemble.clear();
-    status_.eid.clear();
-    status_.ensembleArea.clear();
-    status_.serviceLabel.clear();
-    status_.dls.clear();
-    status_.tii.clear();
-    status_.motStatus.clear();
-    status_.motBytes.clear();
-    const SimEnsemble* ens = simForBlock(block);
-    if (!ens) {
-        status_.synced = false;
-        status_.signalPresent = false;
-        status_.snrDb = 1.5f;
-        status_.message = "No simulated multiplex on " + block;
-        return;
-    }
-    status_.ensemble = ens->name;
-    status_.eid = ens->eid;
-    status_.ensembleArea = ens->area;
-    status_.synced = true;
-    status_.signalPresent = true;
-    status_.snrDb = 16.0f;
-    status_.signalDb = -42.0f;
-    status_.tii = std::string("TII ") + ens->eid;
-    for (int i = 0; i < ens->count; ++i) {
-        DabServiceInfo s;
-        s.serviceId = ens->services[i].sid;
-        s.label = ens->services[i].label;
-        s.codec = ens->services[i].codec;
-        s.bitrateKbps = ens->services[i].bitrate;
-        s.subchannelId = ens->services[i].sub;
-        status_.services.push_back(std::move(s));
-    }
-    status_.message = "Simulated DAB";
+    if (radio_ && radio_->hardwareConnected()) tuneHardware(found->frequencyHz);
 }
 
 void DabEngine::playService(const std::string& label) {
@@ -427,33 +291,10 @@ void DabEngine::playService(const std::string& label) {
     }
     if (chosen.serviceId == 0 && chosen.label.empty()) return;
     playServiceId(chosen.serviceId);
-    if (simulated_) {
-        std::lock_guard<std::mutex> lock(mu_);
-        status_.serviceLabel = chosen.label;
-        status_.codec = chosen.codec;
-        status_.bitrateKbps = chosen.bitrateKbps;
-        status_.subchannelId = chosen.subchannelId;
-        status_.dls = simDls(chosen.label, simDlsIndex_);
-        status_.motStatus = "MOT Slideshow  image/jpeg  (simulated)";
-        status_.motSubtype = 0x01;
-        status_.audioRate = chosen.codec == "DAB" ? 48000 : 48000;
-    }
 }
 
 void DabEngine::playServiceId(uint32_t sid) {
-    if (simulated_ || !impl_->receiver_) {
-        std::lock_guard<std::mutex> lock(mu_);
-        for (const auto& s : status_.services) {
-            if (s.serviceId == sid) {
-                status_.serviceLabel = s.label;
-                status_.codec = s.codec;
-                status_.bitrateKbps = s.bitrateKbps;
-                status_.subchannelId = s.subchannelId;
-                break;
-            }
-        }
-        return;
-    }
+    if (!impl_->receiver_) return;
     Service svc = impl_->receiver_->getService(sid);
     if (svc.serviceId == 0) return;
     impl_->receiver_->playSingleProgramme(*impl_, "", svc);
@@ -503,6 +344,14 @@ void DabEngine::refreshHardwareServices() {
 
 void DabEngine::startScan() {
     if (!active_.load() && !enter()) return;
+    if (!radio_ || !radio_->hardwareConnected() || !impl_->receiver_) {
+        scanning_ = false;
+        setMessage("Connect NESDR SMArt v5 to receive DAB / DAB+");
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.scanning = false;
+        status_.scanProgress = 0.0f;
+        return;
+    }
     scanning_ = true;
     scanIndex_ = 0;
     scanWaitUntil_ = 0.0;
@@ -533,7 +382,7 @@ void DabEngine::tickScan() {
     const double t = nowSec();
     if (scanWaitUntil_ <= 0.0) {
         tuneBlock(blocks[scanIndex_].name);
-        scanWaitUntil_ = t + (simulated_ ? 0.08 : 2.4);
+        scanWaitUntil_ = t + 2.4;
         return;
     }
     if (t < scanWaitUntil_) return;
@@ -554,42 +403,9 @@ void DabEngine::tickScan() {
     status_.scanProgress = static_cast<float>(scanIndex_) / static_cast<float>(blocks.size());
 }
 
-void DabEngine::tickSimulated() {
-    if (!simulated_ || !active_.load()) return;
-    const double t = nowSec();
-    std::lock_guard<std::mutex> lock(mu_);
-    if (!status_.ensemble.empty()) {
-        status_.synced = true;
-        status_.signalPresent = true;
-        status_.snrDb = 15.0f + 2.0f * std::sin(static_cast<float>(t) * 0.7f);
-        status_.signalDb = -40.0f + status_.snrDb * 0.15f;
-        status_.fibTotal = 200 + static_cast<int>(t - simStarted_) * 12;
-        status_.fibErrors = static_cast<int>(t) % 17 == 0 ? 1 : 0;
-        status_.frameErrors = 0;
-        status_.rsErrors = status_.codec == "DAB+" ? 0 : 0;
-        status_.aacErrors = 0;
-    }
-    if (!status_.serviceLabel.empty() && t - simDlsAt_ > 4.0) {
-        simDlsIndex_++;
-        simDlsAt_ = t;
-        status_.dls = simDls(status_.serviceLabel, simDlsIndex_);
-    }
-    // Soft tone so the existing audio path has samples while a service is selected.
-    if (!status_.serviceLabel.empty()) {
-        float block[480];
-        for (int i = 0; i < 480; ++i) {
-            simPhase_ += 2.0f * 3.14159265f * 440.0f / 48000.0f;
-            if (simPhase_ > 6.2831853f) simPhase_ -= 6.2831853f;
-            block[i] = 0.04f * std::sin(simPhase_);
-        }
-        audio_.write(block, 480);
-    }
-}
-
 void DabEngine::tick() {
     if (!active_.load()) return;
-    if (simulated_) tickSimulated();
-    else if (impl_->receiver_) {
+    if (impl_->receiver_) {
         refreshHardwareServices();
         std::lock_guard<std::mutex> lock(mu_);
         status_.snrDb = impl_->snr_.load();
@@ -618,7 +434,6 @@ DabStatus DabEngine::status() const {
     std::lock_guard<std::mutex> lock(mu_);
     DabStatus s = status_;
     s.active = active_.load();
-    s.simulated = simulated_;
     s.scanning = scanning_;
     return s;
 }

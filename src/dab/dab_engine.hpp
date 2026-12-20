@@ -31,7 +31,6 @@ struct DabScanHit {
 
 struct DabStatus {
     bool active = false;
-    bool simulated = false;
     bool scanning = false;
     float scanProgress = 0.0f;
     std::string block;
@@ -62,8 +61,7 @@ struct DabStatus {
     int motSubtype = 0;
 };
 
-// Owns the welle.io receiver on hardware, and a clearly badged simulated
-// Band III experience when the radio is running without a dongle.
+// Owns the welle.io receiver. DAB runs only while the NESDR is connected in SDR mode.
 class DabEngine {
 public:
     DabEngine();
@@ -77,8 +75,6 @@ public:
     bool enter();
     void leave();
     bool active() const { return active_.load(); }
-    bool simulated() const { return simulated_; }
-
     void tuneBlock(const std::string& block);
     void playService(const std::string& label);
     void playServiceId(uint32_t sid);
@@ -106,8 +102,6 @@ private:
     void stopHardware();
     void tuneHardware(int frequencyHz);
     void refreshHardwareServices();
-    void loadSimulatedEnsemble(const std::string& block);
-    void tickSimulated();
     void tickScan();
     void pushPcm(const int16_t* samples, size_t count, int rate, bool stereo);
     void saveScan() const;
@@ -115,7 +109,6 @@ private:
 
     RadioEngine* radio_ = nullptr;
     std::atomic<bool> active_{false};
-    bool simulated_ = false;
     bool scanning_ = false;
     size_t scanIndex_ = 0;
     double scanWaitUntil_ = 0.0;
@@ -124,10 +117,6 @@ private:
     DabStatus status_{};
     std::vector<DabScanHit> hits_;
     RingBuffer<float> audio_{48000};
-    double simStarted_ = 0.0;
-    int simDlsIndex_ = 0;
-    double simDlsAt_ = 0.0;
-    float simPhase_ = 0.0f;
 };
 
 }  // namespace nesdr

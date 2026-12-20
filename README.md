@@ -5,8 +5,9 @@ Cross-platform C++20 desktop SDR receiver for the **Nooelec NESDR SMArt v5**
 (Dear ImGui + GLFW + OpenGL 3) with live spectrum/waterfall, demodulation,
 scanning, recording, and station memory.
 
-A built-in **simulated SDR** and **IQ file replay** source let every feature run
-without a dongle attached.
+Live reception uses a connected **NESDR SMArt v5**. **IQ file replay** can play
+back recordings you captured earlier. With no dongle attached, the receiver
+stays disconnected and silent.
 
 ## Features
 
@@ -23,7 +24,7 @@ without a dongle attached.
 - Cockpit VFO with digit tuning, WFM RDS station name and Radio Text, S-meter,
   and top-level Basic, Advanced, DAB / DAB+, and Civilian Radio tabs
 - DAB / DAB+ reception via the welle.io backend, Band III scan, service list,
-  DLS, TII, MOT slideshow, and a Simulated DAB mode when no dongle is attached
+  DLS, TII, and MOT slideshow when the NESDR is connected in SDR mode
 - Civilian broadcast database for UK, European, and US FM, AM/MW/LW, and DAB
   stations, with search, Near Me, online sync, and one-click Tune
 - UK/EU and US/NA band plans, built-in standard channels, SNR seek/scan, and a
@@ -48,7 +49,8 @@ without a dongle attached.
 
 If `librtlsdr` is installed, CMake detects and links it. If it is absent, the
 project still builds; the RTL-SDR backend then tries to load the library at
-runtime and otherwise leaves the simulated and IQ sources available.
+runtime. Without the library, or with no dongle attached, live capture stays
+disconnected and IQ file replay remains available.
 
 ## Build on Linux
 
@@ -144,8 +146,9 @@ cmake --build build -j
 
 ## Using the receiver
 
-1. Start `nesdr-receiver`. The simulated source is selected by default and
-   generates WFM, NFM, AM, USB, LSB, and CW signals over a noise floor.
+1. Start `nesdr-receiver`. If a NESDR SMArt v5 is connected, the receiver opens
+   it. If no dongle is attached, the status reads **No NESDR dongle connected**
+   and the audio output stays silent.
 2. Click the spectrum or waterfall to tune. Use the wheel to step, Ctrl+wheel
    to zoom, and right-drag to pan.
 3. Choose a demodulator and bandwidth on the **Demod** tab.
@@ -176,7 +179,8 @@ ctest --test-dir build --output-on-failure
 
 The suite covers FFT, filters/decimation, WFM/NFM/AM/SSB/CW demodulators,
 squelch, autotune/AFC, the scanner, WAV and IQ record/playback, bookmarks, and
-the simulated source.
+the disconnected-hardware paths. Unit tests feed synthetic IQ into the DSP
+helpers; the application itself does not offer a simulated receiver.
 
 ## License
 

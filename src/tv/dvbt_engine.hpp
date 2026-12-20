@@ -37,7 +37,7 @@ struct DvbtService {
 
 struct DvbtStatus {
     bool active = false;
-    bool simulated = true;
+    bool frontendReady = false;
     bool scanning = false;
     bool locked = false;
     bool playing = false;
@@ -71,10 +71,10 @@ public:
     DvbtEngine& operator=(const DvbtEngine&) = delete;
 
     void setStorePath(std::filesystem::path path);
-    bool enter(bool simulated);
+    bool enter();
     void leave();
     bool active() const { return active_.load(); }
-    bool simulated() const { return simulated_; }
+    bool frontendReady() const;
 
     void startScan(bool includeVhf);
     void stopScan();
@@ -105,19 +105,15 @@ private:
     void decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool loopFile);
     void reapPopOut();
     void stopPopOut();
-    void renderSimulatedFrame();
     bool tuneHardware(const DvbtRfChannel& ch);
     bool readHardwareStats(DvbtStatus& st);
     void closeHardware();
+    void closeHardwareLocked();
     bool collectSi(int dwellMs);
-    void mergeServices(int channel, double frequencyHz, const std::string& multiplex);
-    std::string multiplexName(int channel) const;
-
     std::filesystem::path storePath_;
     std::atomic<bool> active_{false};
     std::atomic<bool> scanning_{false};
     std::atomic<bool> playing_{false};
-    bool simulated_ = true;
     mutable std::mutex mu_;
     DvbtStatus status_{};
     std::vector<DvbtService> services_;
@@ -134,10 +130,8 @@ private:
     std::atomic<float> volume_{0.7f};
     std::atomic<bool> mute_{false};
     std::atomic<bool> pipePlayback_{false};
-    double simPhase_ = 0.0;
-    int simTick_ = 0;
-
 #ifdef __linux__
+    mutable std::mutex hwMu_;
     int frontendFd_ = -1;
     int demuxFd_ = -1;
     int dvrFd_ = -1;

@@ -13,18 +13,18 @@ void test_hardware() {
     using namespace nesdr;
 
     RadioEngine radio;
-    radio.setSourceKind(SourceKind::Simulated);
-    check(radio.start(), "simulated radio starts");
-    check(!radio.hardwareConnected(), "simulated start leaves hardware disconnected");
-    radio.stop();
-    check(!radio.hardwareConnected(), "stopping a simulated radio leaves hardware disconnected");
+    check(radio.sourceKind() == SourceKind::None, "receiver starts with no source selected");
+    check(!radio.start(), "start without a dongle does not invent a source");
+    check(!radio.hardwareConnected(), "missing dongle leaves hardware disconnected");
+    check(radio.lastError() == "No NESDR dongle connected", "missing dongle reports an honest status");
+    check(!radio.running(), "missing dongle leaves capture stopped");
 
-    check(radio.start(), "simulated radio restarts");
     radio.setSourceKind(SourceKind::RtlSdr, 0);
+    radio.start();
     if (radio.devices().rtlDeviceCount() <= 0) {
         check(!radio.hardwareConnected(), "failed RTL open leaves hardware disconnected");
-        radio.setSourceKind(SourceKind::Simulated);
-        if (!radio.running()) check(radio.start(), "simulated radio recovers after a missing dongle");
+        check(radio.sourceKind() == SourceKind::None, "failed RTL open returns to the disconnected state");
+        check(!radio.running(), "failed RTL open does not start a fake receiver");
     } else {
         check(radio.running() && radio.sourceKind() == SourceKind::RtlSdr,
               "manual RTL selection opens the dongle");
@@ -32,50 +32,43 @@ void test_hardware() {
         DabEngine live;
         live.attach(&radio);
         check(live.enter(), "DAB starts on a manually selected dongle");
-        check(!live.simulated(), "manual RTL selection leaves Simulated DAB");
+        check(radio.dabCaptureActive(), "hardware DAB takes the IQ path");
         live.leave();
-        radio.noteManualSource(SourceKind::Simulated);
-        check(radio.preferSimulated(), "choosing Simulated while the dongle is live sticks");
-        radio.setSourceKind(SourceKind::Simulated);
-        check(!radio.hardwareConnected(), "leaving RTL clears hardware connected");
-        check(radio.pollHotplug() == RadioEngine::HotplugAction::None,
-              "manual Simulated choice is not overridden by hot-plug");
-        radio.setPreferSimulated(false);
     }
 
-    check(radio.sourceKind() == SourceKind::Simulated, "hot-plug tests begin on Simulated SDR");
-    radio.setPreferSimulated(true);
-    check(radio.pollHotplug() == RadioEngine::HotplugAction::None,
-          "hot-plug stays idle while Simulated was chosen explicitly");
-    check(radio.sourceKind() == SourceKind::Simulated, "explicit Simulated choice keeps the simulated source");
-    radio.setPreferSimulated(false);
+    radio.stop();
+    radio.setSourceKind(SourceKind::None);
     std::this_thread::sleep_for(std::chrono::milliseconds(2100));
-
     const auto before = radio.pollHotplug();
     if (radio.devices().rtlDeviceCount() <= 0) {
         check(before == RadioEngine::HotplugAction::None, "hot-plug finds no dongle when none is plugged in");
-        check(radio.sourceKind() == SourceKind::Simulated, "missing dongle leaves Simulated SDR selected");
+        check(radio.sourceKind() == SourceKind::None, "missing dongle stays disconnected");
         check(!radio.hardwareConnected(), "missing dongle leaves hardware disconnected");
+        check(!radio.running(), "missing dongle does not start capture");
     } else if (before == RadioEngine::HotplugAction::Connected) {
         check(radio.hardwareConnected(), "hot-plug marks the newly opened dongle connected");
         check(radio.sourceKind() == SourceKind::RtlSdr, "hot-plug switches the source to RTL-SDR");
         radio.notifyRtlLost();
         check(radio.pollHotplug() == RadioEngine::HotplugAction::Disconnected,
-              "unplug recovery falls back from RTL-SDR");
-        check(radio.sourceKind() == SourceKind::Simulated, "unplug recovery selects Simulated SDR");
+              "unplug recovery disconnects RTL-SDR");
+        check(radio.sourceKind() == SourceKind::None, "unplug recovery stays disconnected");
         check(!radio.hardwareConnected(), "unplug recovery clears hardware connected");
-        check(radio.lastError() == "NESDR disconnected — fell back to Simulated SDR",
-              "unplug recovery publishes the disconnect status");
-        check(!radio.preferSimulated(), "unplug recovery still allows a later automatic reconnect");
+        check(!radio.running(), "unplug recovery stops capture");
+        check(radio.lastError() == "No NESDR dongle connected", "unplug recovery publishes the disconnect status");
     }
 
-    const auto dropped = radio.fallbackFromRtl("NESDR disconnected — fell back to Simulated SDR");
+    const auto dropped = radio.fallbackFromRtl("No NESDR dongle connected");
     check(dropped == RadioEngine::HotplugAction::Disconnected, "disconnect fallback reports Disconnected");
-    check(radio.sourceKind() == SourceKind::Simulated, "disconnect fallback runs Simulated SDR");
-    check(radio.running(), "disconnect fallback keeps the receiver running");
+    check(radio.sourceKind() == SourceKind::None, "disconnect fallback selects no source");
+    check(!radio.running(), "disconnect fallback stops capture");
     check(!radio.hardwareConnected(), "disconnect fallback clears hardware connected");
-    check(radio.lastError() == "NESDR disconnected — fell back to Simulated SDR",
-          "disconnect fallback keeps the status message");
+    check(radio.lastError() == "No NESDR dongle connected", "disconnect fallback keeps the status message");
+
+    float silence[64];
+    radio.pullAudio(silence, 64);
+    bool quiet = true;
+    for (float sample : silence) quiet = quiet && sample == 0.0f;
+    check(quiet, "disconnected receiver outputs silence");
 
     if (const BandPlan* fm = findBandPlan("eu-fm")) {
         radio.applyBand(*fm);
@@ -100,13 +93,6 @@ void test_hardware() {
     radio.stop();
 
     RadioEngine dabRadio;
-    dabRadio.setSourceKind(SourceKind::Simulated);
-    check(dabRadio.start(), "radio starts for DAB audio checks");
-    auto cfg = dabRadio.demod();
-    cfg.volume = 1.0f;
-    cfg.mute = false;
-    dabRadio.setDemod(cfg);
-
     DabEngine dab;
     dab.attach(&dabRadio);
     std::vector<int16_t> stereo(480 * 2);
@@ -114,6 +100,10 @@ void test_hardware() {
         stereo[static_cast<size_t>(i * 2)] = 16000;
         stereo[static_cast<size_t>(i * 2 + 1)] = 8000;
     }
+    auto unity = dabRadio.demod();
+    unity.volume = 1.0f;
+    unity.mute = false;
+    dabRadio.setDemod(unity);
     dab.ingestPcm(stereo.data(), stereo.size(), 48000, true);
     std::vector<float> pulled(480);
     const size_t got = dab.pullAudio(pulled.data(), pulled.size());
@@ -121,7 +111,9 @@ void test_hardware() {
     const float mixed = ((16000 + 8000) / 2) / 32768.0f;
     checkNear(pulled[10], mixed, 0.002, "stereo DAB PCM downmixes to mono 48 kHz float");
 
+    auto cfg = dabRadio.demod();
     cfg.volume = 0.5f;
+    cfg.mute = false;
     dabRadio.setDemod(cfg);
     dab.ingestPcm(stereo.data(), stereo.size(), 48000, true);
     dab.pullAudio(pulled.data(), pulled.size());
@@ -136,19 +128,4 @@ void test_hardware() {
         if (std::fabs(s) > 1.0e-6f) silent = false;
     }
     check(silent, "DAB mute silences pulled audio");
-
-    cfg.mute = false;
-    cfg.volume = 1.0f;
-    dabRadio.setDemod(cfg);
-    check(dab.enter(), "simulated DAB starts for the playback path");
-    dab.playService("BBC Radio 4");
-    dab.tick();
-    dab.tick();
-    std::vector<float> tone(960);
-    dab.pullAudio(tone.data(), tone.size());
-    float peak = 0.0f;
-    for (float s : tone) peak = std::max(peak, std::fabs(s));
-    check(peak > 0.001f, "simulated DAB playback produces audible 48 kHz samples");
-    dab.leave();
-    dabRadio.stop();
 }

@@ -22,8 +22,8 @@ class SimulatedSource : public ISdrSource {
 public:
     SimulatedSource();
 
-    SourceKind kind() const override { return SourceKind::Simulated; }
-    std::string name() const override { return "Simulated SDR"; }
+    SourceKind kind() const override { return SourceKind::None; }
+    std::string name() const override { return "Test IQ generator"; }
     bool open() override;
     void close() override;
     bool isOpen() const override { return open_; }

@@ -19,7 +19,7 @@ enum class DemodMode {
 };
 
 enum class SourceKind {
-    Simulated,
+    None,
     RtlSdr,
     IqFile
 };

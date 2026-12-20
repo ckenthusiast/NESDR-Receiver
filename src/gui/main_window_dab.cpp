@@ -40,14 +40,9 @@ void MainWindow::uploadMotTexture(const DabStatus& status) {
 void MainWindow::drawDabTab() {
     drawDriverNotice();
     const DabStatus st = dab_.status();
-    if (st.simulated) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));
-        ImGui::TextUnformatted("SIMULATED DAB");
-        ImGui::PopStyleColor();
-        ImGui::SameLine();
-        ImGui::TextDisabled("UK multiplex data — BBC National DAB, D1 National, SDL National");
-    } else {
-        ImGui::TextUnformatted("DAB / DAB+  ·  Band III Mode I  ·  2.048 MS/s");
+    ImGui::TextUnformatted("DAB / DAB+  ·  Band III Mode I  ·  2.048 MS/s");
+    if (!radio_.hardwareConnected() && !sdrDriverHeld()) {
+        ImGui::TextWrapped("Connect NESDR SMArt v5 to receive DAB / DAB+");
     }
     ImGui::SameLine();
     if (dab_.status().scanning) {

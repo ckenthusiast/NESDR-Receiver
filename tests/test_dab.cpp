@@ -4,9 +4,8 @@
 #include "dab/dab_bands.hpp"
 #include "dab/dab_engine.hpp"
 
-#include <chrono>
 #include <cmath>
-#include <thread>
+#include <string>
 #include <vector>
 
 void test_dab() {
@@ -36,63 +35,18 @@ void test_dab() {
     check(same.size() == tone.size(), "48 kHz programme audio is unchanged");
 
     RadioEngine radio;
-    radio.setSourceKind(SourceKind::Simulated);
-    check(radio.start(), "simulated radio starts for DAB capture");
-    const double prevRate = radio.sampleRate();
     DabEngine dab;
     dab.attach(&radio);
-    check(dab.enter(), "simulated DAB mode starts");
-    check(dab.simulated(), "simulated source uses Simulated DAB");
-    check(radio.dabCaptureActive(), "entering DAB pauses the regular IQ path");
-    checkNear(radio.sampleRate(), 2048000.0, 1.0, "DAB tab switches the receiver to 2.048 MS/s");
-
+    check(dab.enter(), "DAB tab opens without a dongle");
+    check(!radio.hardwareConnected(), "DAB without a dongle stays disconnected");
+    check(!radio.dabCaptureActive(), "DAB without a dongle does not start capture");
     dab.tuneBlock("12B");
-    dab.tick();
-    auto st = dab.status();
-    check(st.ensemble == "BBC National DAB", "12B simulated ensemble is BBC National DAB");
-    check(st.eid == "CE15", "BBC National DAB EID is CE15");
-    check(st.services.size() >= 10, "BBC National DAB lists its services");
-    bool hasR4 = false;
-    for (const auto& s : st.services) {
-        if (s.label == "BBC Radio 4") {
-            hasR4 = true;
-            check(s.codec == "DAB", "BBC Radio 4 is carried as DAB");
-        }
-    }
-    check(hasR4, "BBC Radio 4 is on the simulated 12B multiplex");
-    dab.playService("BBC Radio 4");
-    dab.tick();
-    st = dab.status();
-    check(st.serviceLabel == "BBC Radio 4", "selecting a service starts Now Playing");
-    check(!st.dls.empty(), "simulated service publishes DLS text");
-    check(st.synced, "simulated multiplex reports sync");
-    check(st.snrDb > 8.0f, "simulated multiplex reports a live SNR");
-
-    dab.tuneBlock("11D");
-    dab.tick();
-    check(dab.status().ensemble == "D1 National", "11D simulated ensemble is D1 National");
-    dab.tuneBlock("11A");
-    dab.tick();
-    check(dab.status().ensemble == "SDL National", "11A simulated ensemble is SDL National");
-
     dab.startScan();
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
-    while (dab.status().scanning && std::chrono::steady_clock::now() < deadline) {
-        dab.tick();
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    check(!dab.status().scanning, "Band III scan finishes");
-    const auto hits = dab.scanHits();
-    bool sawBbc = false, sawD1 = false, sawSdl = false;
-    for (const auto& hit : hits) {
-        if (hit.ensemble == "BBC National DAB") sawBbc = true;
-        if (hit.ensemble == "D1 National") sawD1 = true;
-        if (hit.ensemble == "SDL National") sawSdl = true;
-    }
-    check(sawBbc && sawD1 && sawSdl, "Band III scan saves the three UK national multiplexes");
-
+    dab.tick();
+    const auto st = dab.status();
+    check(st.ensemble.empty() && st.services.empty(), "disconnected DAB does not invent an ensemble");
+    check(!st.scanning && dab.scanHits().empty(), "disconnected DAB scan stays idle");
+    check(st.message == "Connect NESDR SMArt v5 to receive DAB / DAB+",
+          "disconnected DAB asks for the NESDR");
     dab.leave();
-    check(!radio.dabCaptureActive(), "leaving DAB restores the regular path");
-    checkNear(radio.sampleRate(), prevRate, 1.0, "leaving DAB restores the previous sample rate");
-    radio.stop();
 }

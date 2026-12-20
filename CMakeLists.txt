@@ -27,9 +27,9 @@ endif()
 find_package(Threads REQUIRED)
 
 # ---------------------------------------------------------------------------
-# RTL-SDR (optional). The application still builds without it and uses the
-# simulated source plus IQ replay. When the library is present it is linked;
-# at runtime the backend is also able to load it dynamically.
+# RTL-SDR (optional). The application still builds without it. Live capture
+# needs a connected NESDR; IQ file replay remains available. When the library
+# is present it is linked; at runtime the backend can also load it dynamically.
 # ---------------------------------------------------------------------------
 set(NESDR_HAS_RTLSDR 0)
 if(NESDR_ENABLE_RTLSDR)

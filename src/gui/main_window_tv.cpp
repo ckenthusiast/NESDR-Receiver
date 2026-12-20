@@ -58,8 +58,7 @@ void MainWindow::enterDvbtMode() {
         drivers_.switchToDvbt(false);
         dvbtSwitchPending_ = true;
     }
-    const bool simulated = !drivers_.frontendPresent();
-    dvbt_.enter(simulated);
+    dvbt_.enter();
     tvTabEntered_ = true;
 }
 
@@ -72,7 +71,7 @@ void MainWindow::leaveDvbtMode() {
         sdrSwitchPending_ = true;
     } else {
         radio_.setHotplugPaused(false);
-        if (!radio_.running()) radio_.start();
+        if (!radio_.running() && radio_.sourceKind() != SourceKind::IqFile) radio_.autoConnect();
     }
 }
 
@@ -87,10 +86,15 @@ void MainWindow::tickTv() {
     if (dvbtSwitchPending_ && !drivers_.switching()) {
         dvbtSwitchPending_ = false;
         dvbt_.leave();
-        dvbt_.enter(!drivers_.frontendPresent());
+        dvbt_.enter();
     }
     finishSdrSwitch();
     if (sidebarTab_ != 4) return;
+    if (tvMode_ == 1 && analog_.active() && radio_.hardwareConnected() && !radio_.tvCaptureActive() &&
+        !sdrDriverHeld()) {
+        analog_.leave();
+        analog_.enter();
+    }
     if (tvMode_ == 0) {
         auto cfg = radio_.demod();
         dvbt_.setVolume(cfg.volume, cfg.mute);
@@ -120,11 +124,10 @@ void MainWindow::drawTvTab() {
     ImGui::Separator();
     if (tvMode_ == 0) {
         const DvbtStatus st = dvbt_.status();
-        if (st.simulated) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));
-            ImGui::TextUnformatted("SIMULATED DVB-T (Freeview SD)");
-            ImGui::PopStyleColor();
-            ImGui::SameLine();
+        if (!drivers_.frontendPresent()) {
+            ImGui::TextWrapped("%s", radio_.devices().rtlDeviceCount() > 0 || drivers_.moduleLoaded()
+                                         ? "Switch to the DVB-T driver to receive Freeview SD"
+                                         : "Connect NESDR SMArt v5 to receive DVB-T");
         }
         ImGui::TextWrapped("Driver  %s", drivers_.status().c_str());
         if (drivers_.switching()) ImGui::TextUnformatted("Switching driver to DVB-T…");
@@ -202,7 +205,7 @@ void MainWindow::drawTvTab() {
     ImGui::TextUnformatted("EXPERIMENTAL ANALOGUE TV");
     ImGui::PopStyleColor();
     ImGui::SameLine();
-    ImGui::TextDisabled("%s", analog_.simulated() ? "Simulated PAL raster" : "Live SDR envelope");
+    ImGui::TextDisabled("%s", radio_.hardwareConnected() ? "Live SDR envelope" : "Connect NESDR SMArt v5 (SDR mode) for Analogue TV");
     ImGui::TextWrapped("%s", analog_.message().c_str());
 
     auto controls = analog_.controls();

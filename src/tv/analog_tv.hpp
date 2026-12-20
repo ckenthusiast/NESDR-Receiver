@@ -44,7 +44,7 @@ struct AnalogScanHit {
 const std::vector<AnalogPreset>& analogTvPresets();
 
 // Builds a synthetic PAL composite IQ block: sync tips plus a greyscale
-// bar / crosshatch picture. Used by Simulated SDR and unit tests.
+// bar / crosshatch picture. Unit tests feed this straight into the decoder.
 void synthesizePalIq(std::vector<Complex>& out, double sampleRate, int lines, float phase, int startLine = 0);
 
 class AnalogTvDecoder {
@@ -96,8 +96,6 @@ public:
     bool enter();
     void leave();
     bool active() const { return active_.load(); }
-    bool simulated() const { return simulated_; }
-
     void setControls(const AnalogTvControls& controls);
     AnalogTvControls controls() const;
     void tune(double visionHz);
@@ -124,7 +122,6 @@ private:
     RadioEngine* radio_ = nullptr;
     std::atomic<bool> active_{false};
     std::atomic<bool> stop_{false};
-    bool simulated_ = true;
     std::thread worker_;
     mutable std::mutex mu_;
     AnalogTvControls controls_{};
@@ -142,8 +139,6 @@ private:
     std::atomic<float> scanProgress_{0.0f};
     std::vector<AnalogScanHit> hits_;
     std::string message_;
-    float simPhase_ = 0.0f;
-    int simLine_ = 0;
 };
 
 }  // namespace nesdr
