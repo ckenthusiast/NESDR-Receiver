@@ -82,7 +82,64 @@ bool RadioEngine::start() {
     return true;
 }
 
+bool RadioEngine::beginDabCapture(double centerHz) {
+    if (!running_.load() && !start()) return false;
+    stopAutomation();
+    stopScanner();
+    stopSeekScan();
+    if (!dabSaved_) {
+        dabPrevRate_ = sampleRate_.load();
+        dabPrevCenter_ = centerHz_.load();
+        dabPrevVfo_ = vfoHz_.load();
+        dabPrevDemod_ = demod();
+        dabPrevDirect_ = direct_;
+        dabSaved_ = true;
+    }
+    if (direct_ != DirectSampling::Disabled) setDirectSampling(DirectSampling::Disabled);
+    setSampleRate(2048000.0);
+    setCenter(centerHz);
+    vfoHz_ = centerHz;
+    {
+        std::lock_guard<std::mutex> lock(dabMu_);
+        dabRing_.clear();
+    }
+    dabCapture_ = true;
+    return true;
+}
+
+void RadioEngine::endDabCapture() {
+    dabCapture_ = false;
+    {
+        std::lock_guard<std::mutex> lock(dabMu_);
+        dabRing_.clear();
+    }
+    if (!dabSaved_) return;
+    setDirectSampling(dabPrevDirect_);
+    setSampleRate(dabPrevRate_);
+    setCenter(dabPrevCenter_);
+    setVfo(dabPrevVfo_, false);
+    setDemod(dabPrevDemod_);
+    dabSaved_ = false;
+}
+
+void RadioEngine::setDabCenter(double hz) {
+    if (!dabCapture_.load()) return;
+    setCenter(hz);
+    vfoHz_ = hz;
+}
+
+size_t RadioEngine::readDabIq(Complex* out, size_t n) {
+    std::lock_guard<std::mutex> lock(dabMu_);
+    return dabRing_.read(out, n);
+}
+
+size_t RadioEngine::dabIqAvailable() const {
+    std::lock_guard<std::mutex> lock(dabMu_);
+    return dabRing_.size();
+}
+
 void RadioEngine::stop() {
+    dabCapture_ = false;
     running_ = false;
     if (worker_.joinable()) {
         worker_.join();
@@ -324,6 +381,14 @@ void RadioEngine::worker() {
         const size_t n = src->read(iq.data(), kBlock);
         if (n == 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+
+        if (dabCapture_.load()) {
+            std::lock_guard<std::mutex> lock(dabMu_);
+            if (dabCapture_.load()) dabRing_.write(iq.data(), n);
+            centerHz_ = src->centerFrequency();
+            sampleRate_ = src->sampleRate();
             continue;
         }
 

@@ -21,7 +21,11 @@ without a dongle attached.
 - Demodulators: WFM (50 µs / 75 µs), NFM, AM, USB, LSB, CW with bandwidth,
   squelch, S-meter, AGC, volume, mute, and audio device selection
 - Cockpit VFO with digit tuning, WFM RDS station name and Radio Text, S-meter,
-  and a Basic / Advanced sidebar
+  and top-level Basic, Advanced, DAB / DAB+, and Civilian Radio tabs
+- DAB / DAB+ reception via the welle.io backend, Band III scan, service list,
+  DLS, TII, MOT slideshow, and a Simulated DAB mode when no dongle is attached
+- Civilian broadcast database for UK, European, and US FM, AM/MW/LW, and DAB
+  stations, with search, Near Me, online sync, and one-click Tune
 - UK/EU and US/NA band plans, built-in standard channels, SNR seek/scan, and a
   persisted lockout list
 - Snap-to-peak autotune, AFC, and a custom band scanner

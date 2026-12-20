@@ -193,6 +193,14 @@ public:
     const FrequencyDatabase& freqDb() const { return freqDb_; }
     void seedDemoScanHistory();
 
+    // DAB Mode I capture. The worker stops spectrum/demod and feeds IQ to DabEngine.
+    bool beginDabCapture(double centerHz);
+    void endDabCapture();
+    void setDabCenter(double hz);
+    bool dabCaptureActive() const { return dabCapture_.load(); }
+    size_t readDabIq(Complex* out, size_t n);
+    size_t dabIqAvailable() const;
+
 private:
     void worker();
     void applyHardware();
@@ -291,6 +299,16 @@ private:
     size_t dwellIndex_ = 0;
     std::atomic<float> clipFraction_{0.0f};
     double lastCleanAdjust_ = 0.0;
+
+    std::atomic<bool> dabCapture_{false};
+    RingBuffer<Complex> dabRing_{1048576};
+    mutable std::mutex dabMu_;
+    bool dabSaved_ = false;
+    double dabPrevRate_ = 2.4e6;
+    double dabPrevCenter_ = 100.0e6;
+    double dabPrevVfo_ = 100.2e6;
+    DemodConfig dabPrevDemod_{};
+    DirectSampling dabPrevDirect_ = DirectSampling::Disabled;
 
     void beginAutomation(const std::string& kind);
     void applySweepBand(const SweepBand& band, double cursorHz);

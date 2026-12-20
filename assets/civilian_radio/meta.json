@@ -1,0 +1,30 @@
+{
+  "generated_utc": "2026-12-20T11:31:23Z",
+  "rows": 56004,
+  "sources": [
+    "Ofcom UK FM/AM/DAB plus BBC Radio 4 LW 198 kHz",
+    "Austria RTR FM and DAB",
+    "Switzerland BAKOM DAB",
+    "FCC LMS licensed FM, AM, FL, FX",
+    "Curated EU national and regional stations"
+  ],
+  "radiodns": {
+    "multiplexes": true,
+    "services": true
+  },
+  "schema": [
+    "country",
+    "region",
+    "station",
+    "band",
+    "freq_khz",
+    "dab_block",
+    "dab_eid",
+    "ensemble",
+    "rds_ps",
+    "site",
+    "lat",
+    "lon",
+    "source"
+  ]
+}

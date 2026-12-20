@@ -2,10 +2,13 @@
 
 #include "app/radio_engine.hpp"
 #include "audio/audio_engine.hpp"
+#include "civilian/civilian_db.hpp"
+#include "dab/dab_engine.hpp"
 #include "gui/spectrum_view.hpp"
 #include "util/session_settings.hpp"
 
 #include <string>
+#include <vector>
 
 struct GLFWwindow;
 struct ImFont;
@@ -21,6 +24,7 @@ public:
     void run();
     void setDemoV3(bool on) { demoV3_ = on; }
     void setDemoV4(bool on) { demoV4_ = on; }
+    void setDemoV5(bool on) { demoV5_ = on; }
 
 private:
     void frame();
@@ -28,9 +32,18 @@ private:
     void drawVfo();
     void drawSmeter(float signalDb, bool open);
     void drawSpectrum();
+    void drawTopTabs();
     void drawSidebar();
     void drawBasic();
     void drawAdvanced();
+    void drawDabTab();
+    void drawCivilianTab();
+    void setMainTab(int tab);
+    void enterDabTab();
+    void leaveDabTab();
+    void tuneCivilian(const CivilianStation& station);
+    void refreshCivilianFilter();
+    void uploadMotTexture(const DabStatus& status);
     void drawDrawer();
     void drawStatus();
     void drawScanBar();
@@ -50,6 +63,8 @@ private:
 
     GLFWwindow* window_ = nullptr;
     RadioEngine radio_;
+    DabEngine dab_;
+    CivilianRadioDb civilian_;
     AudioEngine audio_;
     SpectrumView spectrumView_;
     SpectrumViewState view_{};
@@ -60,7 +75,7 @@ private:
     ImFont* fontMono_ = nullptr;
     ImFont* fontVfo_ = nullptr;
 
-    int sidebarTab_ = 0;
+    int sidebarTab_ = 0;  // 0 Basic, 1 Advanced, 2 DAB / DAB+, 3 Civilian Radio
     bool sidebarPicked_ = false;
     bool drawerOpen_ = true;
     int drawerTab_ = 1;
@@ -112,6 +127,24 @@ private:
     bool freqOnAirOnly_ = false;
     int scanSelected_ = -1;
     std::string importStatus_;
+    bool demoV5_ = false;
+    char civQuery_[96] = {};
+    char civImportPath_[512] = {};
+    std::string civCountry_ = "All";
+    std::string civBand_ = "All";
+    bool civNearMe_ = false;
+    int civCity_ = 0;
+    float civLat_ = 51.5074f;
+    float civLon_ = -0.1278f;
+    float civRadiusKm_ = 80.0f;
+    std::vector<int> civRows_;
+    std::string civFilterKey_;
+    std::string civStatus_;
+    unsigned motTexture_ = 0;
+    int motTexW_ = 0;
+    int motTexH_ = 0;
+    size_t motBytesSeen_ = 0;
+    bool dabTabEntered_ = false;
 };
 
 }  // namespace nesdr

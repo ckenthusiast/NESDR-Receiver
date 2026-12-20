@@ -36,12 +36,19 @@
 
 namespace nesdr {
 
-MainWindow::MainWindow() = default;
+MainWindow::MainWindow() {
+    dab_.attach(&radio_);
+}
 
 MainWindow::~MainWindow() {
     persist();
+    dab_.leave();
     audio_.stop();
     radio_.stop();
+    if (motTexture_) {
+        glDeleteTextures(1, &motTexture_);
+        motTexture_ = 0;
+    }
     if (window_) {
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplGlfw_Shutdown();
@@ -109,7 +116,7 @@ bool MainWindow::init() {
     drawerHeight_ = session_.drawerHeight;
     sidebarWidth_ = session_.sidebarWidth;
     std::snprintf(recPath_, sizeof(recPath_), "%s", session_.recordingsPath.c_str());
-    if (demoV3_ || demoV4_) {
+    if (demoV3_ || demoV4_ || demoV5_) {
         session_.windowW = 1440;
         session_.windowH = 900;
     }
@@ -134,7 +141,7 @@ bool MainWindow::init() {
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
-    if (demoV3_ || demoV4_) {
+    if (demoV3_ || demoV4_ || demoV5_) {
         session_.windowW = 1440;
         session_.windowH = 900;
         session_.drawerOpen = true;
@@ -142,6 +149,7 @@ bool MainWindow::init() {
         session_.sidebarTab = 0;
         radio_.setSourceKind(SourceKind::Simulated);
     }
+    civilian_.load();
     radio_.applySettings(session_);
     radio_.setRecordingsPath(session_.recordingsPath);
     if (!radio_.start()) {
@@ -171,7 +179,10 @@ bool MainWindow::init() {
         radio_.bookmarks().save(bookmarksPath());
     }
 
-    audio_.start(-1, [this](float* out, size_t n) { return radio_.pullAudio(out, n); });
+    audio_.start(-1, [this](float* out, size_t n) {
+        if (dab_.active()) return dab_.pullAudio(out, n);
+        return radio_.pullAudio(out, n);
+    });
     if (demoV3_) {
         radio_.setSourceKind(SourceKind::Simulated);
         drawerOpen_ = true;
@@ -197,6 +208,19 @@ bool MainWindow::init() {
         scanView_ = 0;
         demoStage_ = 1;
         demoStarted_ = glfwGetTime();
+    }
+    if (demoV5_) {
+        radio_.setSourceKind(SourceKind::Simulated);
+        sidebarTab_ = 2;
+        sidebarPicked_ = true;
+        drawerOpen_ = false;
+        enterDabTab();
+        dab_.tuneBlock("12B");
+        dab_.playService("BBC Radio 4");
+        demoStage_ = 1;
+        demoStarted_ = glfwGetTime();
+    } else if (sidebarTab_ == 2) {
+        enterDabTab();
     }
     view_.dbMin = radio_.spectrumConfig().dbMin;
     view_.dbMax = radio_.spectrumConfig().dbMax;
@@ -285,6 +309,8 @@ void MainWindow::frame() {
     radio_.tickSeekScan();
     radio_.tickAutomation();
     radio_.freqDb().pollEibiSync();
+    civilian_.pollSync();
+    dab_.tick();
     tickDemo();
 
     if (!ImGui::GetIO().WantTextInput) {
@@ -312,23 +338,32 @@ void MainWindow::frame() {
 
     if (fontUi_) ImGui::PushFont(fontUi_);
     drawCockpit();
+    drawTopTabs();
     drawScanBar();
 
+    const bool dedicated = sidebarTab_ == 2 || sidebarTab_ == 3;
     const float statusH = 30.0f;
-    const float drawerH = drawerOpen_ ? drawerHeight_ : 0.0f;
+    const float drawerH = (!dedicated && drawerOpen_) ? drawerHeight_ : 0.0f;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float bodyH = std::max(180.0f, avail.y - statusH - drawerH - (drawerOpen_ ? 8.0f : 0.0f));
+    const float bodyH = std::max(180.0f, avail.y - statusH - drawerH - ((!dedicated && drawerOpen_) ? 8.0f : 0.0f));
     sidebarWidth_ = std::clamp(sidebarWidth_, 300.0f, 560.0f);
 
-    ImGui::BeginChild("spectrum", ImVec2(avail.x - sidebarWidth_ - 8.0f, bodyH), true);
-    drawSpectrum();
-    ImGui::EndChild();
-    ImGui::SameLine();
-    ImGui::BeginChild("sidebar", ImVec2(sidebarWidth_, bodyH), true);
-    drawSidebar();
-    ImGui::EndChild();
+    if (dedicated) {
+        ImGui::BeginChild("dedicated", ImVec2(avail.x, bodyH), true);
+        if (sidebarTab_ == 2) drawDabTab();
+        else drawCivilianTab();
+        ImGui::EndChild();
+    } else {
+        ImGui::BeginChild("spectrum", ImVec2(avail.x - sidebarWidth_ - 8.0f, bodyH), true);
+        drawSpectrum();
+        ImGui::EndChild();
+        ImGui::SameLine();
+        ImGui::BeginChild("sidebar", ImVec2(sidebarWidth_, bodyH), true);
+        drawSidebar();
+        ImGui::EndChild();
+    }
 
-    if (drawerOpen_) {
+    if (!dedicated && drawerOpen_) {
         ImGui::InvisibleButton("drawer_split", ImVec2(avail.x, 6.0f));
         if (ImGui::IsItemActive()) {
             drawerHeight_ = std::clamp(drawerHeight_ - ImGui::GetIO().MouseDelta.y, 120.0f, 420.0f);
@@ -547,24 +582,39 @@ void MainWindow::drawSpectrum() {
     }
 }
 
-void MainWindow::drawSidebar() {
-    if (ImGui::BeginTabBar("side_tabs")) {
-        ImGuiTabItemFlags basicFlags = (!sidebarPicked_ && sidebarTab_ == 0) ? ImGuiTabItemFlags_SetSelected : 0;
-        ImGuiTabItemFlags advFlags = (!sidebarPicked_ && sidebarTab_ == 1) ? ImGuiTabItemFlags_SetSelected : 0;
-        if (ImGui::BeginTabItem("Basic", nullptr, basicFlags)) {
-            sidebarTab_ = 0;
-            sidebarPicked_ = true;
-            drawBasic();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("Advanced", nullptr, advFlags)) {
-            sidebarTab_ = 1;
-            sidebarPicked_ = true;
-            drawAdvanced();
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
+void MainWindow::drawTopTabs() {
+    const char* labels[] = {"Basic", "Advanced", "DAB / DAB+", "Civilian Radio"};
+    for (int i = 0; i < 4; ++i) {
+        if (i) ImGui::SameLine();
+        const bool on = sidebarTab_ == i;
+        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
+        if (ImGui::Button(labels[i])) setMainTab(i);
+        if (on) ImGui::PopStyleColor();
     }
+}
+
+void MainWindow::setMainTab(int tab) {
+    if (tab == sidebarTab_) return;
+    if (sidebarTab_ == 2 && tab != 2) leaveDabTab();
+    sidebarTab_ = tab;
+    sidebarPicked_ = true;
+    if (tab == 2) enterDabTab();
+}
+
+void MainWindow::enterDabTab() {
+    if (dabTabEntered_ && dab_.active()) return;
+    dab_.enter();
+    dabTabEntered_ = true;
+}
+
+void MainWindow::leaveDabTab() {
+    dab_.leave();
+    dabTabEntered_ = false;
+}
+
+void MainWindow::drawSidebar() {
+    if (sidebarTab_ == 1) drawAdvanced();
+    else drawBasic();
 }
 
 void MainWindow::drawBasic() {
@@ -786,7 +836,10 @@ void MainWindow::drawAdvanced() {
         ImGui::TextUnformatted("Audio output");
         if (ImGui::Combo("##audio", &audioDevice_, names.data(), static_cast<int>(names.size()))) {
             audio_.stop();
-            audio_.start(audioDevice_, [this](float* out, size_t n) { return radio_.pullAudio(out, n); });
+            audio_.start(audioDevice_, [this](float* out, size_t n) {
+                if (dab_.active()) return dab_.pullAudio(out, n);
+                return radio_.pullAudio(out, n);
+            });
         }
     }
 
@@ -1216,6 +1269,24 @@ void MainWindow::drawScanBar() {
 }
 
 void MainWindow::tickDemo() {
+    if (demoV5_) {
+        namespace fs = std::filesystem;
+        if (demoStage_ == 1 && glfwGetTime() - demoStarted_ > 0.8) {
+            std::ofstream("/tmp/nesdr-v5-dab-ready") << "ready\n";
+            demoStage_ = 2;
+        }
+        if (demoStage_ == 2 && fs::exists("/tmp/nesdr-v5-show-civilian")) {
+            setMainTab(3);
+            civCountry_ = "All";
+            civBand_ = "All";
+            civQuery_[0] = 0;
+            civFilterKey_.clear();
+            refreshCivilianFilter();
+            std::ofstream("/tmp/nesdr-v5-civilian-ready") << "ready\n";
+            demoStage_ = 3;
+        }
+        return;
+    }
     if (demoV4_) {
         namespace fs = std::filesystem;
         if (demoStage_ == 1 && glfwGetTime() - demoStarted_ > 1.2) {

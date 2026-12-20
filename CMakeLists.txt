@@ -102,13 +102,20 @@ set(NESDR_CORE_SOURCES
   src/freqdb/http_get.cpp
   src/freqdb/freq_db.cpp
   src/app/radio_engine.cpp
+  src/dab/dab_bands.cpp
+  src/dab/dab_engine.cpp
+  src/civilian/civilian_db.cpp
 )
+
+add_subdirectory(third_party/welle)
 
 add_library(nesdr_core STATIC ${NESDR_CORE_SOURCES})
 target_include_directories(nesdr_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(nesdr_core PUBLIC Threads::Threads nlohmann_json::nlohmann_json)
+target_link_libraries(nesdr_core PUBLIC Threads::Threads nlohmann_json::nlohmann_json welle_dab)
+target_compile_definitions(nesdr_core PUBLIC KISSFFT)
 target_compile_definitions(nesdr_core PUBLIC NESDR_HAS_RTLSDR=${NESDR_HAS_RTLSDR})
 target_compile_definitions(nesdr_core PUBLIC NESDR_FREQDB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/freqdb")
+target_compile_definitions(nesdr_core PUBLIC NESDR_CIVILIAN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/civilian_radio")
 
 find_package(CURL QUIET)
 if(CURL_FOUND)
@@ -214,8 +221,11 @@ if(NESDR_BUILD_GUI)
     src/gui/theme.cpp
     src/gui/spectrum_view.cpp
     src/gui/main_window.cpp
+    src/gui/main_window_dab.cpp
+    src/gui/main_window_civilian.cpp
+    src/gui/stb_image_impl.cpp
   )
-  target_include_directories(nesdr-receiver PRIVATE ${miniaudio_SOURCE_DIR})
+  target_include_directories(nesdr-receiver PRIVATE ${miniaudio_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
   target_link_libraries(nesdr-receiver PRIVATE nesdr_core imgui miniaudio_impl OpenGL::GL)
   if(WIN32)
     target_link_libraries(nesdr-receiver PRIVATE opengl32)
@@ -230,10 +240,15 @@ if(NESDR_BUILD_GUI)
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_SOURCE_DIR}/assets/freqdb
             $<TARGET_FILE_DIR:nesdr-receiver>/freqdb
+    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:nesdr-receiver>/civilian_radio
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${CMAKE_SOURCE_DIR}/assets/civilian_radio
+            $<TARGET_FILE_DIR:nesdr-receiver>/civilian_radio
   )
   install(TARGETS nesdr-receiver RUNTIME DESTINATION bin)
   install(DIRECTORY assets/fonts DESTINATION bin)
   install(DIRECTORY assets/freqdb DESTINATION bin)
+  install(DIRECTORY assets/civilian_radio DESTINATION bin)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -260,6 +275,8 @@ if(NESDR_BUILD_TESTS)
     tests/test_scan.cpp
     tests/test_cleanup.cpp
     tests/test_freqdb.cpp
+    tests/test_dab.cpp
+    tests/test_civilian_radio.cpp
     tests/test_main.cpp
   )
   add_executable(nesdr_tests ${NESDR_TEST_SOURCES})
