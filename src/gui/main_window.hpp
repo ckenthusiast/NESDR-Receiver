@@ -5,6 +5,9 @@
 #include "civilian/civilian_db.hpp"
 #include "dab/dab_engine.hpp"
 #include "gui/spectrum_view.hpp"
+#include "tv/analog_tv.hpp"
+#include "tv/driver_switcher.hpp"
+#include "tv/dvbt_engine.hpp"
 #include "util/session_settings.hpp"
 
 #include <string>
@@ -25,6 +28,7 @@ public:
     void setDemoV3(bool on) { demoV3_ = on; }
     void setDemoV4(bool on) { demoV4_ = on; }
     void setDemoV5(bool on) { demoV5_ = on; }
+    void setDemoV6(bool on) { demoV6_ = on; }
 
 private:
     void frame();
@@ -39,9 +43,18 @@ private:
     void drawAdvanced();
     void drawDabTab();
     void drawCivilianTab();
+    void drawTvTab();
     void setMainTab(int tab);
     void enterDabTab();
     void leaveDabTab();
+    void enterTvTab();
+    void leaveTvTab();
+    void enterDvbtMode();
+    void leaveDvbtMode();
+    void enterAnalogMode();
+    void tickTv();
+    void uploadTvTexture(const std::vector<uint8_t>& rgb, int width, int height, unsigned& texture, int& texW,
+                         int& texH);
     void tuneCivilian(const CivilianStation& station);
     void refreshCivilianFilter();
     void uploadMotTexture(const DabStatus& status);
@@ -65,6 +78,9 @@ private:
     GLFWwindow* window_ = nullptr;
     RadioEngine radio_;
     DabEngine dab_;
+    DvbtEngine dvbt_;
+    AnalogTvEngine analog_;
+    DriverSwitcher drivers_;
     CivilianRadioDb civilian_;
     AudioEngine audio_;
     SpectrumView spectrumView_;
@@ -76,7 +92,7 @@ private:
     ImFont* fontMono_ = nullptr;
     ImFont* fontVfo_ = nullptr;
 
-    int sidebarTab_ = 0;  // 0 Basic, 1 Advanced, 2 DAB / DAB+, 3 Civilian Radio
+    int sidebarTab_ = 0;  // 0 Basic, 1 Advanced, 2 DAB / DAB+, 3 Civilian Radio, 4 TV
     bool sidebarPicked_ = false;
     bool drawerOpen_ = true;
     int drawerTab_ = 1;
@@ -146,6 +162,16 @@ private:
     int motTexH_ = 0;
     size_t motBytesSeen_ = 0;
     bool dabTabEntered_ = false;
+    bool demoV6_ = false;
+    int tvMode_ = 0;  // 0 DVB-T, 1 Analogue TV
+    bool tvTabEntered_ = false;
+    bool dvbtSwitchPending_ = false;
+    unsigned tvTexture_ = 0;
+    int tvTexW_ = 0;
+    int tvTexH_ = 0;
+    unsigned analogTexture_ = 0;
+    int analogTexW_ = 0;
+    int analogTexH_ = 0;
 };
 
 }  // namespace nesdr

@@ -1,0 +1,709 @@
+#include "tv/dvbt_engine.hpp"
+
+#include "util/paths.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+
+#ifdef __linux__
+#include <fcntl.h>
+#include <linux/dvb/dmx.h>
+#include <linux/dvb/frontend.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace nesdr {
+namespace {
+
+const std::vector<DvbtRfChannel>& buildTable() {
+    static std::vector<DvbtRfChannel> table;
+    if (!table.empty()) return table;
+    for (int ch = 5; ch <= 12; ++ch) {
+        DvbtRfChannel c;
+        c.channel = ch;
+        c.centerHz = 177.5e6 + static_cast<double>(ch - 5) * 7.0e6;
+        c.bandwidthHz = 7000000;
+        c.vhf = true;
+        table.push_back(c);
+    }
+    for (int ch = 21; ch <= 60; ++ch) {
+        DvbtRfChannel c;
+        c.channel = ch;
+        c.centerHz = 306000000.0 + static_cast<double>(ch) * 8000000.0;
+        c.bandwidthHz = 8000000;
+        c.vhf = false;
+        table.push_back(c);
+    }
+    return table;
+}
+
+struct SimMux {
+    int channel;
+    const char* name;
+    const char* services[4];
+    int count;
+};
+
+const SimMux kSimMuxes[] = {
+    {23, "PSB1 BBC A", {"BBC One", "BBC Two", "BBC News", nullptr}, 3},
+    {26, "PSB2 D3&4", {"ITV1", "Channel 4", nullptr, nullptr}, 2},
+    {30, "COM4 SDN", {"Channel 5", "Film4", nullptr, nullptr}, 2},
+};
+
+}  // namespace
+
+const std::vector<DvbtRfChannel>& dvbtChannelTable() { return buildTable(); }
+
+const DvbtRfChannel* findDvbtChannel(int channel) {
+    for (const auto& ch : dvbtChannelTable()) {
+        if (ch.channel == channel) return &ch;
+    }
+    return nullptr;
+}
+
+DvbtEngine::DvbtEngine() {
+    storePath_ = configDir() / "dvbt_channels.json";
+    frame_.assign(static_cast<size_t>(frameW_ * frameH_ * 3), 0);
+}
+
+DvbtEngine::~DvbtEngine() { leave(); }
+
+void DvbtEngine::setStorePath(std::filesystem::path path) { storePath_ = std::move(path); }
+
+bool DvbtEngine::enter(bool simulated) {
+    if (active_.load()) return true;
+    simulated_ = simulated;
+    loadChannels();
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_ = {};
+        status_.active = true;
+        status_.simulated = simulated_;
+        status_.message = simulated_ ? "Simulated DVB-T (Freeview SD)" : "DVB-T frontend ready";
+    }
+    active_ = true;
+    return true;
+}
+
+void DvbtEngine::leave() {
+    stopScan();
+    stopPlayback();
+    closeHardware();
+    active_ = false;
+    std::lock_guard<std::mutex> lock(mu_);
+    status_.active = false;
+    status_.playing = false;
+    status_.scanning = false;
+}
+
+void DvbtEngine::startScan(bool includeVhf) {
+    if (!active_.load() && !enter(simulated_)) return;
+    if (scanning_.load()) return;
+    stopPlayback();
+    scanning_ = true;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.scanning = true;
+        status_.scanProgress = 0.0f;
+        status_.message = includeVhf ? "Scanning VHF and UHF" : "Scanning UK Freeview SD (Ch 21–60)";
+    }
+    if (scanThread_.joinable()) scanThread_.join();
+    scanThread_ = std::thread([this, includeVhf] { scanLoop(includeVhf); });
+}
+
+void DvbtEngine::stopScan() {
+    scanning_ = false;
+    if (scanThread_.joinable()) scanThread_.join();
+    std::lock_guard<std::mutex> lock(mu_);
+    status_.scanning = false;
+}
+
+void DvbtEngine::tick() {
+    if (!active_.load()) return;
+    if (simulated_ && playing_.load()) renderSimulatedFrame();
+    if (!simulated_) {
+        DvbtStatus snap;
+        if (readHardwareStats(snap)) {
+            std::lock_guard<std::mutex> lock(mu_);
+            status_.locked = snap.locked;
+            status_.hasSignal = snap.hasSignal;
+            status_.hasCarrier = snap.hasCarrier;
+            status_.hasViterbi = snap.hasViterbi;
+            status_.hasSync = snap.hasSync;
+            status_.hasLock = snap.hasLock;
+            status_.signalDb = snap.signalDb;
+            status_.snrDb = snap.snrDb;
+            status_.ber = snap.ber;
+            status_.uncorrected = snap.uncorrected;
+        }
+    }
+}
+
+bool DvbtEngine::play(const std::string& name) {
+    DvbtService chosen;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (const auto& svc : services_) {
+            if (svc.name == name) chosen = svc;
+        }
+    }
+    if (chosen.name.empty()) return false;
+    stopPlayback();
+    playing_ = true;
+    playStop_ = false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.playing = true;
+        status_.playingName = chosen.name;
+        status_.channel = chosen.channel;
+        status_.frequencyHz = chosen.frequencyHz;
+        status_.locked = true;
+        status_.hasLock = true;
+        status_.message = simulated_ ? "Simulated DVB-T playback" : "Playing " + chosen.name;
+        if (simulated_) {
+            status_.snrDb = 24.0f;
+            status_.signalDb = -38.0f;
+            status_.hasSignal = status_.hasCarrier = status_.hasViterbi = status_.hasSync = true;
+        }
+    }
+    if (simulated_) {
+        renderSimulatedFrame();
+        return true;
+    }
+    playThread_ = std::thread([this] { playbackLoop(); });
+    return true;
+}
+
+void DvbtEngine::stopPlayback() {
+    playStop_ = true;
+    playing_ = false;
+    if (playThread_.joinable()) playThread_.join();
+    closeHardware();
+    std::lock_guard<std::mutex> lock(mu_);
+    status_.playing = false;
+}
+
+bool DvbtEngine::popOut() {
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        name = status_.playingName;
+    }
+    if (name.empty()) return false;
+#ifdef __linux__
+    // A separate ffplay window. Simulated playback has no live TS, so the
+    // pop-out is offered only when a hardware capture is running.
+    if (simulated_) {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.message = "Pop Out needs a live DVB-T transport stream";
+        return false;
+    }
+    const std::string cmd = "ffplay -hide_banner -loglevel error -f mpegts -i /dev/dvb/adapter0/dvr0 >/dev/null 2>&1 &";
+    return std::system(cmd.c_str()) == 0;
+#else
+    return false;
+#endif
+}
+
+DvbtStatus DvbtEngine::status() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    DvbtStatus st = status_;
+    st.active = active_.load();
+    st.scanning = scanning_.load();
+    st.playing = playing_.load();
+    st.simulated = simulated_;
+    return st;
+}
+
+std::vector<DvbtService> DvbtEngine::services() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return services_;
+}
+
+bool DvbtEngine::copyFrame(std::vector<uint8_t>& rgb, int& width, int& height) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (frameSeq_ == 0) return false;
+    rgb = frame_;
+    width = frameW_;
+    height = frameH_;
+    frameSeen_ = frameSeq_;
+    return true;
+}
+
+size_t DvbtEngine::pullAudio(float* out, size_t n) {
+    const size_t got = audio_.read(out, n);
+    if (got < n) std::fill(out + got, out + n, 0.0f);
+    for (size_t i = 0; i < n; ++i) out[i] = mute_ ? 0.0f : out[i] * volume_;
+    return got;
+}
+
+void DvbtEngine::setVolume(float volume, bool mute) {
+    volume_ = volume;
+    mute_ = mute;
+}
+
+bool DvbtEngine::loadChannels() {
+    std::ifstream in(storePath_);
+    if (!in) return false;
+    nlohmann::json j;
+    try {
+        in >> j;
+    } catch (...) {
+        return false;
+    }
+    std::vector<DvbtService> loaded;
+    if (!j.contains("channels") || !j["channels"].is_array()) return false;
+    for (const auto& item : j["channels"]) {
+        DvbtService svc;
+        svc.channel = item.value("channel", 0);
+        svc.frequencyHz = item.value("frequency_hz", 0.0);
+        svc.serviceId = static_cast<uint16_t>(item.value("service_id", 0));
+        svc.videoPid = static_cast<uint16_t>(item.value("video_pid", 0));
+        svc.audioPid = static_cast<uint16_t>(item.value("audio_pid", 0));
+        svc.name = item.value("name", "");
+        svc.provider = item.value("provider", "");
+        svc.multiplex = item.value("multiplex", "");
+        if (!svc.name.empty()) loaded.push_back(std::move(svc));
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    services_ = std::move(loaded);
+    return true;
+}
+
+bool DvbtEngine::saveChannels() const {
+    nlohmann::json j;
+    j["channels"] = nlohmann::json::array();
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto& svc : services_) {
+        j["channels"].push_back({{"channel", svc.channel},
+                                 {"frequency_hz", svc.frequencyHz},
+                                 {"service_id", svc.serviceId},
+                                 {"video_pid", svc.videoPid},
+                                 {"audio_pid", svc.audioPid},
+                                 {"name", svc.name},
+                                 {"provider", svc.provider},
+                                 {"multiplex", svc.multiplex}});
+    }
+    std::ofstream out(storePath_);
+    if (!out) return false;
+    out << j.dump(2);
+    return true;
+}
+
+std::string DvbtEngine::multiplexName(int channel) const {
+    for (const auto& mux : kSimMuxes) {
+        if (mux.channel == channel) return mux.name;
+    }
+    return {};
+}
+
+void DvbtEngine::mergeServices(int channel, double frequencyHz, const std::string& multiplex) {
+    std::lock_guard<std::mutex> lock(mu_);
+    services_.erase(std::remove_if(services_.begin(), services_.end(),
+                                   [&](const DvbtService& s) { return s.channel == channel; }),
+                    services_.end());
+    if (simulated_) {
+        for (const auto& mux : kSimMuxes) {
+            if (mux.channel != channel) continue;
+            for (int i = 0; i < mux.count; ++i) {
+                DvbtService svc;
+                svc.channel = channel;
+                svc.frequencyHz = frequencyHz;
+                svc.serviceId = static_cast<uint16_t>(100 + channel * 10 + i);
+                svc.videoPid = static_cast<uint16_t>(600 + i * 2);
+                svc.audioPid = static_cast<uint16_t>(601 + i * 2);
+                svc.name = mux.services[i];
+                svc.provider = mux.name;
+                svc.multiplex = mux.name;
+                services_.push_back(std::move(svc));
+            }
+        }
+        return;
+    }
+    (void)multiplex;
+}
+
+void DvbtEngine::scanLoop(bool includeVhf) {
+    std::vector<DvbtRfChannel> sweep;
+    for (const auto& ch : dvbtChannelTable()) {
+        if (!includeVhf && ch.vhf) continue;
+        sweep.push_back(ch);
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        services_.clear();
+    }
+    for (size_t i = 0; i < sweep.size() && scanning_.load(); ++i) {
+        const auto& ch = sweep[i];
+        bool locked = false;
+        std::string names;
+        if (simulated_) {
+            const std::string mux = multiplexName(ch.channel);
+            locked = !mux.empty();
+            if (locked) {
+                mergeServices(ch.channel, ch.centerHz, mux);
+                for (const auto& item : kSimMuxes) {
+                    if (item.channel != ch.channel) continue;
+                    for (int s = 0; s < item.count; ++s) {
+                        if (!names.empty()) names += ", ";
+                        names += item.services[s];
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+        } else {
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                status_.channel = ch.channel;
+                status_.frequencyHz = ch.centerHz;
+            }
+            locked = tuneHardware(ch) && collectSi(2500);
+            if (locked) {
+                std::lock_guard<std::mutex> lock(mu_);
+                for (const auto& svc : services_) {
+                    if (svc.channel != ch.channel) continue;
+                    if (!names.empty()) names += ", ";
+                    names += svc.name;
+                }
+            }
+        }
+        char line[192];
+        std::snprintf(line, sizeof(line), "Ch %d — %.0f MHz — %s%s", ch.channel, ch.centerHz / 1e6,
+                      locked ? "Locked" : "no lock", names.empty() ? "" : (": " + names).c_str());
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.channel = ch.channel;
+        status_.frequencyHz = ch.centerHz;
+        status_.locked = locked;
+        status_.hasLock = locked;
+        status_.scanProgress = static_cast<float>(i + 1) / static_cast<float>(sweep.size());
+        status_.scanLine = line;
+        status_.snrDb = locked ? 22.0f : 4.0f;
+        status_.signalDb = locked ? -40.0f : -78.0f;
+        status_.message = line;
+    }
+    saveChannels();
+    scanning_ = false;
+    std::lock_guard<std::mutex> lock(mu_);
+    status_.scanning = false;
+    status_.scanProgress = 1.0f;
+    status_.message = "Scan complete";
+}
+
+void DvbtEngine::renderSimulatedFrame() {
+    std::vector<uint8_t> rgb(static_cast<size_t>(frameW_ * frameH_ * 3));
+    const int barW = frameW_ / 8;
+    const uint8_t bars[8][3] = {{192, 192, 192}, {192, 192, 0}, {0, 192, 192}, {0, 192, 0},
+                                {192, 0, 192},   {192, 0, 0},   {0, 0, 192},   {16, 16, 16}};
+    simTick_++;
+    const int shift = (simTick_ / 2) % frameW_;
+    for (int y = 0; y < frameH_; ++y) {
+        for (int x = 0; x < frameW_; ++x) {
+            const int src = (x + shift) % frameW_;
+            const int bar = std::min(7, src / std::max(1, barW));
+            uint8_t r = bars[bar][0];
+            uint8_t g = bars[bar][1];
+            uint8_t b = bars[bar][2];
+            if (y > frameH_ * 3 / 4) {
+                r = static_cast<uint8_t>(x * 255 / frameW_);
+                g = r;
+                b = r;
+            }
+            const size_t o = static_cast<size_t>((y * frameW_ + x) * 3);
+            rgb[o] = r;
+            rgb[o + 1] = g;
+            rgb[o + 2] = b;
+        }
+    }
+    float tone[960];
+    simPhase_ += 0.0;
+    for (int i = 0; i < 960; ++i) {
+        simPhase_ += 2.0 * 3.141592653589793 * 440.0 / 48000.0;
+        tone[i] = 0.05f * static_cast<float>(std::sin(simPhase_));
+    }
+    audio_.write(tone, 960);
+    std::lock_guard<std::mutex> lock(mu_);
+    frame_ = std::move(rgb);
+    frameSeq_++;
+}
+
+bool DvbtEngine::tuneHardware(const DvbtRfChannel& ch) {
+#ifdef __linux__
+    closeHardware();
+    frontendFd_ = ::open("/dev/dvb/adapter0/frontend0", O_RDWR | O_NONBLOCK);
+    if (frontendFd_ < 0) return false;
+    dtv_property props[12]{};
+    dtv_property clear{};
+    clear.cmd = DTV_CLEAR;
+    dtv_properties clearCmd{1, &clear};
+    ioctl(frontendFd_, FE_SET_PROPERTY, &clearCmd);
+
+    props[0].cmd = DTV_DELIVERY_SYSTEM;
+    props[0].u.data = SYS_DVBT;
+    props[1].cmd = DTV_FREQUENCY;
+    props[1].u.data = static_cast<uint32_t>(ch.centerHz);
+    props[2].cmd = DTV_BANDWIDTH_HZ;
+    props[2].u.data = static_cast<uint32_t>(ch.bandwidthHz);
+    props[3].cmd = DTV_INVERSION;
+    props[3].u.data = INVERSION_AUTO;
+    props[4].cmd = DTV_CODE_RATE_HP;
+    props[4].u.data = FEC_AUTO;
+    props[5].cmd = DTV_CODE_RATE_LP;
+    props[5].u.data = FEC_AUTO;
+    props[6].cmd = DTV_MODULATION;
+    props[6].u.data = QAM_AUTO;
+    props[7].cmd = DTV_TRANSMISSION_MODE;
+    props[7].u.data = TRANSMISSION_MODE_AUTO;
+    props[8].cmd = DTV_GUARD_INTERVAL;
+    props[8].u.data = GUARD_INTERVAL_AUTO;
+    props[9].cmd = DTV_HIERARCHY;
+    props[9].u.data = HIERARCHY_NONE;
+    props[10].cmd = DTV_TUNE;
+    dtv_properties cmd{11, props};
+    if (ioctl(frontendFd_, FE_SET_PROPERTY, &cmd) != 0) {
+        closeHardware();
+        return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1800);
+    while (std::chrono::steady_clock::now() < deadline) {
+        fe_status_t st = static_cast<fe_status_t>(0);
+        if (ioctl(frontendFd_, FE_READ_STATUS, &st) == 0 && (st & FE_HAS_LOCK)) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    }
+    return false;
+#else
+    (void)ch;
+    return false;
+#endif
+}
+
+bool DvbtEngine::readHardwareStats(DvbtStatus& st) {
+#ifdef __linux__
+    if (frontendFd_ < 0) return false;
+    fe_status_t fes = static_cast<fe_status_t>(0);
+    if (ioctl(frontendFd_, FE_READ_STATUS, &fes) != 0) return false;
+    st.hasSignal = (fes & FE_HAS_SIGNAL) != 0;
+    st.hasCarrier = (fes & FE_HAS_CARRIER) != 0;
+    st.hasViterbi = (fes & FE_HAS_VITERBI) != 0;
+    st.hasSync = (fes & FE_HAS_SYNC) != 0;
+    st.hasLock = (fes & FE_HAS_LOCK) != 0;
+    st.locked = st.hasLock;
+    uint16_t strength = 0;
+    uint16_t snr = 0;
+    uint32_t ber = 0;
+    uint32_t unc = 0;
+    ioctl(frontendFd_, FE_READ_SIGNAL_STRENGTH, &strength);
+    ioctl(frontendFd_, FE_READ_SNR, &snr);
+    ioctl(frontendFd_, FE_READ_BER, &ber);
+    ioctl(frontendFd_, FE_READ_UNCORRECTED_BLOCKS, &unc);
+    st.signalDb = -100.0f + (static_cast<float>(strength) / 65535.0f) * 70.0f;
+    st.snrDb = static_cast<float>(snr) / 65535.0f * 30.0f;
+    st.ber = ber;
+    st.uncorrected = unc;
+
+    dtv_property props[2]{};
+    props[0].cmd = DTV_STAT_SIGNAL_STRENGTH;
+    props[1].cmd = DTV_STAT_CNR;
+    dtv_properties cmd{2, props};
+    if (ioctl(frontendFd_, FE_GET_PROPERTY, &cmd) == 0) {
+        if (props[0].u.st.len > 0 && props[0].u.st.stat[0].scale == FE_SCALE_DECIBEL) {
+            st.signalDb = static_cast<float>(props[0].u.st.stat[0].svalue) / 1000.0f;
+        }
+        if (props[1].u.st.len > 0 && props[1].u.st.stat[0].scale == FE_SCALE_DECIBEL) {
+            st.snrDb = static_cast<float>(props[1].u.st.stat[0].svalue) / 1000.0f;
+        }
+    }
+    return true;
+#else
+    (void)st;
+    return false;
+#endif
+}
+
+void DvbtEngine::closeHardware() {
+#ifdef __linux__
+    if (dvrFd_ >= 0) {
+        ::close(dvrFd_);
+        dvrFd_ = -1;
+    }
+    if (demuxFd_ >= 0) {
+        ::close(demuxFd_);
+        demuxFd_ = -1;
+    }
+    if (frontendFd_ >= 0) {
+        ::close(frontendFd_);
+        frontendFd_ = -1;
+    }
+#endif
+}
+
+bool DvbtEngine::collectSi(int dwellMs) {
+#ifdef __linux__
+    const int demux = ::open("/dev/dvb/adapter0/demux0", O_RDWR | O_NONBLOCK);
+    if (demux < 0) return false;
+    dmx_pes_filter_params pes{};
+    pes.pid = 0x2000;
+    pes.input = DMX_IN_FRONTEND;
+    pes.output = DMX_OUT_TS_TAP;
+    pes.pes_type = DMX_PES_OTHER;
+    pes.flags = DMX_IMMEDIATE_START;
+    if (ioctl(demux, DMX_SET_PES_FILTER, &pes) != 0) {
+        ::close(demux);
+        return false;
+    }
+    const int dvr = ::open("/dev/dvb/adapter0/dvr0", O_RDONLY | O_NONBLOCK);
+    if (dvr < 0) {
+        ::close(demux);
+        return false;
+    }
+    MpegTsParser parser;
+    std::vector<uint8_t> buf(188 * 64);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(dwellMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const ssize_t n = ::read(dvr, buf.data(), buf.size());
+        if (n > 0) parser.push(buf.data(), static_cast<size_t>(n));
+        else std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (parser.havePat() && parser.haveSdt()) break;
+    }
+    ::close(dvr);
+    ::close(demux);
+    int channel = 0;
+    double freq = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        channel = status_.channel;
+        freq = status_.frequencyHz;
+    }
+    bool any = false;
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto& ts : parser.services()) {
+        if (ts.name.empty() && ts.videoPid == 0) continue;
+        DvbtService svc;
+        svc.channel = channel;
+        svc.frequencyHz = freq;
+        svc.serviceId = ts.programNumber;
+        svc.videoPid = ts.videoPid;
+        svc.audioPid = ts.audioPid;
+        svc.name = ts.name.empty() ? ("Service " + std::to_string(ts.programNumber)) : ts.name;
+        svc.provider = ts.provider;
+        services_.push_back(std::move(svc));
+        any = true;
+    }
+    return any || parser.havePat();
+#else
+    (void)dwellMs;
+    return false;
+#endif
+}
+
+void DvbtEngine::playbackLoop() {
+#ifdef __linux__
+    DvbtService chosen;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (const auto& svc : services_) {
+            if (svc.name == status_.playingName) chosen = svc;
+        }
+    }
+    const DvbtRfChannel* rf = findDvbtChannel(chosen.channel);
+    if (!rf || !tuneHardware(*rf)) {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.message = "Could not lock the multiplex";
+        playing_ = false;
+        return;
+    }
+    demuxFd_ = ::open("/dev/dvb/adapter0/demux0", O_RDWR | O_NONBLOCK);
+    dvrFd_ = ::open("/dev/dvb/adapter0/dvr0", O_RDONLY | O_NONBLOCK);
+    if (demuxFd_ < 0 || dvrFd_ < 0) {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.message = "Could not open the DVB demux";
+        playing_ = false;
+        return;
+    }
+    dmx_pes_filter_params pes{};
+    pes.pid = 0x2000;
+    pes.input = DMX_IN_FRONTEND;
+    pes.output = DMX_OUT_TS_TAP;
+    pes.pes_type = DMX_PES_OTHER;
+    pes.flags = DMX_IMMEDIATE_START;
+    ioctl(demuxFd_, DMX_SET_PES_FILTER, &pes);
+
+    int inPipe[2] = {-1, -1};
+    int videoPipe[2] = {-1, -1};
+    int audioPipe[2] = {-1, -1};
+    if (pipe(inPipe) != 0 || pipe(videoPipe) != 0 || pipe(audioPipe) != 0) {
+        playing_ = false;
+        return;
+    }
+    const pid_t pid = fork();
+    if (pid == 0) {
+        dup2(inPipe[0], STDIN_FILENO);
+        dup2(videoPipe[1], STDOUT_FILENO);
+        dup2(audioPipe[1], 3);
+        ::close(inPipe[0]);
+        ::close(inPipe[1]);
+        ::close(videoPipe[0]);
+        ::close(videoPipe[1]);
+        ::close(audioPipe[0]);
+        ::close(audioPipe[1]);
+        char mapV[64];
+        char mapA[64];
+        std::snprintf(mapV, sizeof(mapV), "0:p:%u:v:0", chosen.serviceId);
+        std::snprintf(mapA, sizeof(mapA), "0:p:%u:a:0", chosen.serviceId);
+        execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-f", "mpegts",
+               "-i", "pipe:0", "-map", mapV, "-vf", "scale=640:360,fps=25", "-pix_fmt", "rgb24", "-f", "rawvideo",
+               "pipe:1", "-map", mapA, "-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:3", nullptr);
+        _exit(127);
+    }
+    ::close(inPipe[0]);
+    ::close(videoPipe[1]);
+    ::close(audioPipe[1]);
+    fcntl(videoPipe[0], F_SETFL, O_NONBLOCK);
+    fcntl(audioPipe[0], F_SETFL, O_NONBLOCK);
+
+    std::vector<uint8_t> ts(188 * 32);
+    std::vector<uint8_t> frame(static_cast<size_t>(frameW_ * frameH_ * 3));
+    size_t frameGot = 0;
+    std::vector<float> pcm(1024);
+    while (!playStop_.load()) {
+        const ssize_t n = ::read(dvrFd_, ts.data(), ts.size());
+        if (n > 0) {
+            const ssize_t wrote = ::write(inPipe[1], ts.data(), static_cast<size_t>(n));
+            (void)wrote;
+        }
+        const ssize_t vn = ::read(videoPipe[0], frame.data() + frameGot, frame.size() - frameGot);
+        if (vn > 0) {
+            frameGot += static_cast<size_t>(vn);
+            if (frameGot == frame.size()) {
+                std::lock_guard<std::mutex> lock(mu_);
+                frame_ = frame;
+                frameSeq_++;
+                frameGot = 0;
+            }
+        }
+        const ssize_t an = ::read(audioPipe[0], pcm.data(), pcm.size() * sizeof(float));
+        if (an > 0) audio_.write(pcm.data(), static_cast<size_t>(an) / sizeof(float));
+        if (n <= 0 && vn <= 0 && an <= 0) std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+    ::close(inPipe[1]);
+    ::close(videoPipe[0]);
+    ::close(audioPipe[0]);
+    if (pid > 0) {
+        kill(pid, SIGTERM);
+        waitpid(pid, nullptr, 0);
+    }
+#else
+    playing_ = false;
+#endif
+}
+
+}  // namespace nesdr

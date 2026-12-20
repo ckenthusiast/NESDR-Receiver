@@ -1,0 +1,243 @@
+#include "gui/main_window.hpp"
+
+#include "imgui.h"
+
+#include <GL/gl.h>
+
+#include <algorithm>
+#include <cstdio>
+
+namespace nesdr {
+
+void MainWindow::uploadTvTexture(const std::vector<uint8_t>& rgb, int width, int height, unsigned& texture, int& texW,
+                                 int& texH) {
+    if (rgb.empty() || width <= 0 || height <= 0) return;
+    if (!texture) glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if (texW != width || texH != height) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+        texW = width;
+        texH = height;
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+    }
+}
+
+void MainWindow::enterTvTab() {
+    if (tvMode_ == 0) enterDvbtMode();
+    else enterAnalogMode();
+}
+
+void MainWindow::leaveTvTab() {
+    leaveDvbtMode();
+    analog_.leave();
+}
+
+void MainWindow::enterDvbtMode() {
+    analog_.leave();
+    const bool hardwarePath = radio_.hardwareConnected() || drivers_.frontendPresent();
+    if (hardwarePath && !drivers_.frontendPresent()) {
+        radio_.releaseHardware();
+        radio_.setHotplugPaused(true);
+        sourceIndex_ = 0;
+        drivers_.switchToDvbt();
+        dvbtSwitchPending_ = true;
+    }
+    const bool simulated = !drivers_.frontendPresent();
+    dvbt_.enter(simulated);
+    tvTabEntered_ = true;
+}
+
+void MainWindow::leaveDvbtMode() {
+    dvbt_.leave();
+    dvbtSwitchPending_ = false;
+    if (drivers_.switchedByUs() || drivers_.dvbtMode()) {
+        drivers_.switchToSdr();
+        drivers_.waitUntilIdle(6000);
+        radio_.setHotplugPaused(false);
+        if (!radio_.running()) {
+            radio_.setSourceKind(SourceKind::Simulated);
+            radio_.start();
+            radio_.autoConnect();
+            sourceIndex_ = radio_.sourceKind() == SourceKind::RtlSdr ? 1 : 0;
+        }
+    } else {
+        radio_.setHotplugPaused(false);
+        if (!radio_.running()) radio_.start();
+    }
+}
+
+void MainWindow::enterAnalogMode() {
+    if (dvbt_.active() || drivers_.switchedByUs()) leaveDvbtMode();
+    analog_.attach(&radio_);
+    analog_.enter();
+}
+
+void MainWindow::tickTv() {
+    drivers_.refresh();
+    if (dvbtSwitchPending_ && !drivers_.switching()) {
+        dvbtSwitchPending_ = false;
+        dvbt_.leave();
+        dvbt_.enter(!drivers_.frontendPresent());
+    }
+    if (sidebarTab_ != 4) return;
+    if (tvMode_ == 0) {
+        auto cfg = radio_.demod();
+        dvbt_.setVolume(cfg.volume, cfg.mute);
+        dvbt_.tick();
+    } else {
+        auto cfg = radio_.demod();
+        analog_.setVolume(cfg.volume, cfg.mute);
+        analog_.tick();
+    }
+}
+
+void MainWindow::drawTvTab() {
+    if (ImGui::Button(tvMode_ == 0 ? "[ DVB-T / Freeview SD ]" : "DVB-T / Freeview SD")) {
+        if (tvMode_ != 0) {
+            tvMode_ = 0;
+            enterDvbtMode();
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(tvMode_ == 1 ? "[ Analogue TV (Experimental) ]" : "Analogue TV (Experimental)")) {
+        if (tvMode_ != 1) {
+            tvMode_ = 1;
+            enterAnalogMode();
+        }
+    }
+
+    ImGui::Separator();
+    if (tvMode_ == 0) {
+        const DvbtStatus st = dvbt_.status();
+        if (st.simulated) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));
+            ImGui::TextUnformatted("SIMULATED DVB-T (Freeview SD)");
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+        }
+        ImGui::TextWrapped("Driver  %s", drivers_.status().c_str());
+        if (drivers_.switching()) ImGui::TextUnformatted("Switching driver to DVB-T…");
+
+        if (st.scanning) {
+            if (ImGui::Button("Stop scan")) dvbt_.stopScan();
+        } else {
+            if (ImGui::Button("Scan UK Freeview SD (Ch 21–60)")) dvbt_.startScan(false);
+            ImGui::SameLine();
+            if (ImGui::Button("Scan VHF + UHF")) dvbt_.startScan(true);
+        }
+        if (st.scanning || st.scanProgress > 0.0f) {
+            ImGui::ProgressBar(st.scanProgress, ImVec2(-1, 0));
+            if (!st.scanLine.empty()) ImGui::TextWrapped("%s", st.scanLine.c_str());
+        }
+
+        ImGui::Columns(3, "tvcols", false);
+        ImGui::BeginChild("tv_meters", ImVec2(0, 0), false);
+        ImGui::Text("Channel  %d", st.channel);
+        ImGui::Text("Frequency  %.3f MHz", st.frequencyHz / 1e6);
+        ImGui::Text("Lock  %s", st.locked ? "yes" : "no");
+        ImGui::Text("Signal  %s  Carrier  %s", st.hasSignal ? "yes" : "no", st.hasCarrier ? "yes" : "no");
+        ImGui::Text("Viterbi  %s  Sync  %s", st.hasViterbi ? "yes" : "no", st.hasSync ? "yes" : "no");
+        ImGui::ProgressBar(std::clamp(st.snrDb / 30.0f, 0.0f, 1.0f), ImVec2(-1, 0), "SNR");
+        ImGui::Text("SNR  %.1f dB", st.snrDb);
+        ImGui::Text("Signal  %.1f dB", st.signalDb);
+        ImGui::Text("BER  %u", st.ber);
+        ImGui::Text("Uncorrected  %u", st.uncorrected);
+        ImGui::TextWrapped("%s", st.message.c_str());
+        ImGui::EndChild();
+
+        ImGui::NextColumn();
+        ImGui::BeginChild("tv_channels", ImVec2(0, 0), false);
+        ImGui::TextUnformatted("Freeview SD channels");
+        const auto services = dvbt_.services();
+        for (const auto& svc : services) {
+            char row[160];
+            std::snprintf(row, sizeof(row), "%s   Ch %d   %s", svc.name.c_str(), svc.channel, svc.multiplex.c_str());
+            if (ImGui::Selectable(row, svc.name == st.playingName)) dvbt_.play(svc.name);
+        }
+        if (services.empty()) ImGui::TextDisabled("Scan to list multiplex services");
+        ImGui::EndChild();
+
+        ImGui::NextColumn();
+        ImGui::BeginChild("tv_video", ImVec2(0, 0), false);
+        ImGui::Text("Now playing  %s", st.playingName.empty() ? "—" : st.playingName.c_str());
+        if (ImGui::Button("Pop Out (ffplay)")) dvbt_.popOut();
+        std::vector<uint8_t> rgb;
+        int w = 0, h = 0;
+        if (dvbt_.copyFrame(rgb, w, h)) uploadTvTexture(rgb, w, h, tvTexture_, tvTexW_, tvTexH_);
+        if (tvTexture_ && tvTexW_ > 0) {
+            const float width = std::min(ImGui::GetContentRegionAvail().x, 640.0f);
+            const float height = width * static_cast<float>(tvTexH_) / static_cast<float>(tvTexW_);
+            ImGui::Image(static_cast<ImTextureID>(tvTexture_), ImVec2(width, height));
+        } else {
+            ImGui::TextDisabled("Select a channel to open the video viewport");
+        }
+        ImGui::EndChild();
+        ImGui::Columns(1);
+        return;
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.35f, 1.0f));
+    ImGui::TextUnformatted("EXPERIMENTAL ANALOGUE TV");
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", analog_.simulated() ? "Simulated PAL raster" : "Live SDR envelope");
+    ImGui::TextWrapped("%s", analog_.message().c_str());
+
+    auto controls = analog_.controls();
+    int standard = controls.standard == AnalogStandard::Ntsc ? 1 : 0;
+    if (ImGui::RadioButton("PAL", standard == 0)) {
+        controls.standard = AnalogStandard::Pal;
+        analog_.setControls(controls);
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("NTSC", standard == 1)) {
+        controls.standard = AnalogStandard::Ntsc;
+        analog_.setControls(controls);
+    }
+    ImGui::SliderFloat("H-Hold", &controls.hHold, 0.98f, 1.02f, "%.4f");
+    ImGui::SliderFloat("V-Hold", &controls.vHold, 0.98f, 1.02f, "%.4f");
+    ImGui::SliderFloat("Contrast", &controls.contrast, 0.2f, 2.5f, "%.2f");
+    ImGui::SliderFloat("Brightness", &controls.brightness, -0.4f, 0.4f, "%.2f");
+    ImGui::Checkbox("Invert Video", &controls.invert);
+    ImGui::SameLine();
+    ImGui::Checkbox("Auto-Gain", &controls.autoGain);
+    const char* sounds[] = {"Off", "FM Sound +6.0 MHz UK", "+5.5 MHz EU", "+4.5 MHz US"};
+    int sound = static_cast<int>(controls.sound);
+    if (ImGui::Combo("TV Sound Carrier", &sound, sounds, 4)) {
+        controls.sound = static_cast<TvSoundCarrier>(sound);
+    }
+    analog_.setControls(controls);
+
+    ImGui::Text("Vision  %.3f MHz   Sync  %s   score %.2f", analog_.visionHz() / 1e6,
+                analog_.locked() ? "locked" : "searching", analog_.syncScore());
+    if (analog_.scanning()) {
+        if (ImGui::Button("Stop analogue scan")) analog_.stopScan();
+        ImGui::ProgressBar(analog_.scanProgress(), ImVec2(-1, 0));
+    } else if (ImGui::Button("Scan Analogue Channels")) {
+        analog_.startScan();
+    }
+
+    ImGui::BeginChild("analog_presets", ImVec2(280, 220), true);
+    for (const auto& preset : analogTvPresets()) {
+        char row[80];
+        std::snprintf(row, sizeof(row), "%s  %.2f", preset.name, preset.visionHz / 1e6);
+        if (ImGui::Selectable(row, std::fabs(analog_.visionHz() - preset.visionHz) < 1.0)) analog_.tune(preset.visionHz);
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    std::vector<uint8_t> rgb;
+    int w = 0, h = 0;
+    if (analog_.copyFrame(rgb, w, h)) uploadTvTexture(rgb, w, h, analogTexture_, analogTexW_, analogTexH_);
+    if (analogTexture_ && analogTexW_ > 0) {
+        const float height = 288.0f;
+        const float width = height * static_cast<float>(analogTexW_) / static_cast<float>(analogTexH_);
+        ImGui::Image(static_cast<ImTextureID>(analogTexture_), ImVec2(width * 1.6f, height * 1.4f));
+    } else {
+        ImGui::TextDisabled("Waiting for the CRT raster");
+    }
+}
+
+}  // namespace nesdr

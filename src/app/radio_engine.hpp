@@ -213,6 +213,19 @@ public:
     size_t readDabIq(Complex* out, size_t n);
     size_t dabIqAvailable() const;
 
+    // Analogue TV capture shares the IQ ring. Normal demod stays paused unless
+    // the caller leaves capture to listen to a sound carrier separately.
+    bool beginTvCapture(double centerHz, double sampleRate = 2400000.0);
+    void endTvCapture();
+    void setTvCenter(double hz);
+    bool tvCaptureActive() const { return tvCapture_.load(); }
+    size_t readTvIq(Complex* out, size_t n);
+
+    void setHotplugPaused(bool paused) { hotplugPaused_ = paused; }
+    bool hotplugPaused() const { return hotplugPaused_; }
+    // Release the RTL-SDR USB handle so the DVB kernel driver can bind.
+    void releaseHardware();
+
 private:
     void worker();
     void applyHardware();
@@ -316,6 +329,8 @@ private:
     double lastCleanAdjust_ = 0.0;
 
     std::atomic<bool> dabCapture_{false};
+    std::atomic<bool> tvCapture_{false};
+    bool hotplugPaused_ = false;
     RingBuffer<Complex> dabRing_{1048576};
     mutable std::mutex dabMu_;
     bool dabSaved_ = false;

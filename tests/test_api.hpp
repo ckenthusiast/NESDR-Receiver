@@ -41,3 +41,4 @@ void test_freqdb();
 void test_dab();
 void test_civilian_radio();
 void test_hardware();
+void test_tv();

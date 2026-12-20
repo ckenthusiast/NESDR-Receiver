@@ -38,16 +38,26 @@ namespace nesdr {
 
 MainWindow::MainWindow() {
     dab_.attach(&radio_);
+    analog_.attach(&radio_);
 }
 
 MainWindow::~MainWindow() {
     persist();
+    leaveTvTab();
     dab_.leave();
     audio_.stop();
     radio_.stop();
     if (motTexture_) {
         glDeleteTextures(1, &motTexture_);
         motTexture_ = 0;
+    }
+    if (tvTexture_) {
+        glDeleteTextures(1, &tvTexture_);
+        tvTexture_ = 0;
+    }
+    if (analogTexture_) {
+        glDeleteTextures(1, &analogTexture_);
+        analogTexture_ = 0;
     }
     if (window_) {
         ImGui_ImplOpenGL3_Shutdown();
@@ -116,7 +126,7 @@ bool MainWindow::init() {
     drawerHeight_ = session_.drawerHeight;
     sidebarWidth_ = session_.sidebarWidth;
     std::snprintf(recPath_, sizeof(recPath_), "%s", session_.recordingsPath.c_str());
-    if (demoV3_ || demoV4_ || demoV5_) {
+    if (demoV3_ || demoV4_ || demoV5_ || demoV6_) {
         session_.windowW = 1440;
         session_.windowH = 900;
     }
@@ -141,7 +151,7 @@ bool MainWindow::init() {
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
-    if (demoV3_ || demoV4_ || demoV5_) {
+    if (demoV3_ || demoV4_ || demoV5_ || demoV6_) {
         session_.windowW = 1440;
         session_.windowH = 900;
         session_.drawerOpen = true;
@@ -180,6 +190,10 @@ bool MainWindow::init() {
     }
 
     audio_.start(-1, [this](float* out, size_t n) {
+        if (sidebarTab_ == 4 && tvMode_ == 0 && dvbt_.status().playing) return dvbt_.pullAudio(out, n);
+        if (sidebarTab_ == 4 && tvMode_ == 1 && analog_.controls().sound != TvSoundCarrier::Off) {
+            return analog_.pullAudio(out, n);
+        }
         if (dab_.active()) return dab_.pullAudio(out, n);
         return radio_.pullAudio(out, n);
     });
@@ -219,8 +233,21 @@ bool MainWindow::init() {
         dab_.playService("BBC Radio 4");
         demoStage_ = 1;
         demoStarted_ = glfwGetTime();
+    }
+    if (demoV6_) {
+        radio_.setSourceKind(SourceKind::Simulated);
+        sidebarTab_ = 4;
+        sidebarPicked_ = true;
+        drawerOpen_ = false;
+        tvMode_ = 0;
+        enterTvTab();
+        dvbt_.startScan(false);
+        demoStage_ = 1;
+        demoStarted_ = glfwGetTime();
     } else if (sidebarTab_ == 2) {
         enterDabTab();
+    } else if (sidebarTab_ == 4) {
+        enterTvTab();
     }
     view_.dbMin = radio_.spectrumConfig().dbMin;
     view_.dbMax = radio_.spectrumConfig().dbMax;
@@ -305,8 +332,9 @@ void MainWindow::saveBookmark() {
 }
 
 void MainWindow::tick() {
+    tickTv();
     // Demo captures stay on the simulated source. IQ replay is left alone.
-    if (demoV3_ || demoV4_ || demoV5_) return;
+    if (demoV3_ || demoV4_ || demoV5_ || demoV6_) return;
     if (radio_.sourceKind() == SourceKind::IqFile) return;
 
     const auto action = radio_.pollHotplug();
@@ -363,7 +391,7 @@ void MainWindow::frame() {
     drawTopTabs();
     drawScanBar();
 
-    const bool dedicated = sidebarTab_ == 2 || sidebarTab_ == 3;
+    const bool dedicated = sidebarTab_ == 2 || sidebarTab_ == 3 || sidebarTab_ == 4;
     const float statusH = 30.0f;
     const float drawerH = (!dedicated && drawerOpen_) ? drawerHeight_ : 0.0f;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -373,7 +401,8 @@ void MainWindow::frame() {
     if (dedicated) {
         ImGui::BeginChild("dedicated", ImVec2(avail.x, bodyH), true);
         if (sidebarTab_ == 2) drawDabTab();
-        else drawCivilianTab();
+        else if (sidebarTab_ == 3) drawCivilianTab();
+        else drawTvTab();
         ImGui::EndChild();
     } else {
         ImGui::BeginChild("spectrum", ImVec2(avail.x - sidebarWidth_ - 8.0f, bodyH), true);
@@ -605,8 +634,8 @@ void MainWindow::drawSpectrum() {
 }
 
 void MainWindow::drawTopTabs() {
-    const char* labels[] = {"Basic", "Advanced", "DAB / DAB+", "Civilian Radio"};
-    for (int i = 0; i < 4; ++i) {
+    const char* labels[] = {"Basic", "Advanced", "DAB / DAB+", "Civilian Radio", "TV"};
+    for (int i = 0; i < 5; ++i) {
         if (i) ImGui::SameLine();
         const bool on = sidebarTab_ == i;
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
@@ -618,9 +647,11 @@ void MainWindow::drawTopTabs() {
 void MainWindow::setMainTab(int tab) {
     if (tab == sidebarTab_) return;
     if (sidebarTab_ == 2 && tab != 2) leaveDabTab();
+    if (sidebarTab_ == 4 && tab != 4) leaveTvTab();
     sidebarTab_ = tab;
     sidebarPicked_ = true;
     if (tab == 2) enterDabTab();
+    if (tab == 4) enterTvTab();
 }
 
 void MainWindow::enterDabTab() {
@@ -1297,6 +1328,28 @@ void MainWindow::drawScanBar() {
 }
 
 void MainWindow::tickDemo() {
+    if (demoV6_) {
+        namespace fs = std::filesystem;
+        if (demoStage_ == 1 && !dvbt_.status().scanning && !dvbt_.services().empty()) {
+            dvbt_.play("BBC One");
+            demoStage_ = 2;
+        }
+        if (demoStage_ == 2 && glfwGetTime() - demoStarted_ > 1.6) {
+            std::ofstream("/tmp/nesdr-v6-dvbt-ready") << "ready\n";
+            demoStage_ = 3;
+        }
+        if (demoStage_ == 3 && fs::exists("/tmp/nesdr-v6-show-analog")) {
+            tvMode_ = 1;
+            enterAnalogMode();
+            demoStage_ = 4;
+            demoStarted_ = glfwGetTime();
+        }
+        if (demoStage_ == 4 && glfwGetTime() - demoStarted_ > 0.8) {
+            std::ofstream("/tmp/nesdr-v6-analog-ready") << "ready\n";
+            demoStage_ = 5;
+        }
+        return;
+    }
     if (demoV5_) {
         namespace fs = std::filesystem;
         if (demoStage_ == 1 && glfwGetTime() - demoStarted_ > 0.8) {

@@ -87,6 +87,7 @@ bool RadioEngine::start() {
 }
 
 bool RadioEngine::beginDabCapture(double centerHz) {
+    if (tvCapture_.load()) endTvCapture();
     if (!running_.load() && !start()) return false;
     stopAutomation();
     stopScanner();
@@ -142,9 +143,67 @@ size_t RadioEngine::dabIqAvailable() const {
     return dabRing_.size();
 }
 
+bool RadioEngine::beginTvCapture(double centerHz, double sampleRate) {
+    if (dabCapture_.load()) return false;
+    if (!running_.load() && !start()) return false;
+    stopAutomation();
+    stopScanner();
+    stopSeekScan();
+    if (!dabSaved_) {
+        dabPrevRate_ = sampleRate_.load();
+        dabPrevCenter_ = centerHz_.load();
+        dabPrevVfo_ = vfoHz_.load();
+        dabPrevDemod_ = demod();
+        dabPrevDirect_ = direct_;
+        dabSaved_ = true;
+    }
+    if (direct_ != DirectSampling::Disabled) setDirectSampling(DirectSampling::Disabled);
+    setSampleRate(sampleRate);
+    setCenter(centerHz);
+    vfoHz_ = centerHz;
+    {
+        std::lock_guard<std::mutex> lock(dabMu_);
+        dabRing_.clear();
+    }
+    tvCapture_ = true;
+    return true;
+}
+
+void RadioEngine::endTvCapture() {
+    tvCapture_ = false;
+    {
+        std::lock_guard<std::mutex> lock(dabMu_);
+        dabRing_.clear();
+    }
+    if (!dabSaved_ || dabCapture_.load()) return;
+    setDirectSampling(dabPrevDirect_);
+    setSampleRate(dabPrevRate_);
+    setCenter(dabPrevCenter_);
+    setVfo(dabPrevVfo_, false);
+    setDemod(dabPrevDemod_);
+    dabSaved_ = false;
+}
+
+void RadioEngine::setTvCenter(double hz) {
+    if (!tvCapture_.load()) return;
+    setCenter(hz);
+    vfoHz_ = hz;
+}
+
+size_t RadioEngine::readTvIq(Complex* out, size_t n) {
+    std::lock_guard<std::mutex> lock(dabMu_);
+    return dabRing_.read(out, n);
+}
+
+void RadioEngine::releaseHardware() {
+    stop();
+    hardwareConnected_ = false;
+}
+
 void RadioEngine::stop() {
     const bool stoppingRtl = sourceKind_ == SourceKind::RtlSdr;
     dabCapture_ = false;
+    tvCapture_ = false;
     running_ = false;
     if (worker_.joinable()) {
         worker_.join();
@@ -395,9 +454,9 @@ void RadioEngine::worker() {
             continue;
         }
 
-        if (dabCapture_.load()) {
+        if (dabCapture_.load() || tvCapture_.load()) {
             std::lock_guard<std::mutex> lock(dabMu_);
-            if (dabCapture_.load()) dabRing_.write(iq.data(), n);
+            if (dabCapture_.load() || tvCapture_.load()) dabRing_.write(iq.data(), n);
             centerHz_ = src->centerFrequency();
             sampleRate_ = src->sampleRate();
             continue;
@@ -521,6 +580,9 @@ RadioEngine::HotplugAction RadioEngine::fallbackFromRtl(const std::string& messa
 }
 
 RadioEngine::HotplugAction RadioEngine::pollHotplug() {
+    if (hotplugPaused_) {
+        return HotplugAction::None;
+    }
     if (sourceKind_ != SourceKind::RtlSdr) {
         rtlLost_ = false;
     } else if (rtlLost_.load()) {
