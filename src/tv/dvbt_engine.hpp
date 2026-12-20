@@ -80,6 +80,11 @@ public:
     void startScan(bool includeVhf);
     void stopScan();
     void tick();
+    // Scan lock waits follow scanning_. Playback lock waits follow playStop_.
+    // stopPlayback() before a scan must not cancel tuning.
+    bool lockWaitCancelled(bool forScan) const;
+    // Applies the same stop/scan flags startScan() sets after playback stops.
+    void armScanFlagsForTest();
 
     bool play(const std::string& name);
     void stopPlayback();
@@ -106,7 +111,7 @@ private:
     void decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool loopFile);
     void reapPopOut();
     void stopPopOut();
-    bool tuneHardware(const DvbtRfChannel& ch);
+    bool tuneHardware(const DvbtRfChannel& ch, bool forScan);
     bool readHardwareStats(DvbtStatus& st);
     void closeHardware();
     void closeHardwareLocked();

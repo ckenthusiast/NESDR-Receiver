@@ -86,7 +86,7 @@ void MpegTsParser::pushPacket(const uint8_t* packet) {
 }
 
 void MpegTsParser::pushSectionBytes(uint16_t pid, const uint8_t* data, size_t size, bool start) {
-    if (pid != 0x0000 && pid != 0x0011) {
+    if (pid != 0x0000 && pid != 0x0010 && pid != 0x0011) {
         bool knownPmt = false;
         for (const auto& svc : services_) {
             if (svc.pmtPid == pid) knownPmt = true;

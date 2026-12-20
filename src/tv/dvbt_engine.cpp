@@ -126,6 +126,9 @@ void DvbtEngine::startScan(bool includeVhf) {
         return;
     }
     stopPlayback();
+    // stopPlayback() leaves playStop_ set. A scan must not inherit that flag,
+    // or every mux lock wait returns immediately with no lock.
+    playStop_ = false;
     scanning_ = true;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -135,6 +138,17 @@ void DvbtEngine::startScan(bool includeVhf) {
     }
     if (scanThread_.joinable()) scanThread_.join();
     scanThread_ = std::thread([this, includeVhf] { scanLoop(includeVhf); });
+}
+
+bool DvbtEngine::lockWaitCancelled(bool forScan) const {
+    if (forScan) return !scanning_.load();
+    return playStop_.load();
+}
+
+void DvbtEngine::armScanFlagsForTest() {
+    stopPlayback();
+    playStop_ = false;
+    scanning_ = true;
 }
 
 void DvbtEngine::stopScan() {
@@ -394,7 +408,7 @@ void DvbtEngine::scanLoop(bool includeVhf) {
             status_.channel = ch.channel;
             status_.frequencyHz = ch.centerHz;
         }
-        locked = tuneHardware(ch) && collectSi(2500);
+        locked = tuneHardware(ch, true) && collectSi(2500);
         if (locked) {
             std::lock_guard<std::mutex> lock(mu_);
             for (const auto& svc : services_) {
@@ -425,7 +439,7 @@ void DvbtEngine::scanLoop(bool includeVhf) {
     status_.message = "Scan complete";
 }
 
-bool DvbtEngine::tuneHardware(const DvbtRfChannel& ch) {
+bool DvbtEngine::tuneHardware(const DvbtRfChannel& ch, bool forScan) {
 #ifdef __linux__
     {
         std::lock_guard<std::mutex> lock(hwMu_);
@@ -468,7 +482,7 @@ bool DvbtEngine::tuneHardware(const DvbtRfChannel& ch) {
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1800);
     while (std::chrono::steady_clock::now() < deadline) {
-        if (playStop_.load()) return false;
+        if (lockWaitCancelled(forScan)) return false;
         fe_status_t st = static_cast<fe_status_t>(0);
         bool locked = false;
         {
@@ -482,6 +496,7 @@ bool DvbtEngine::tuneHardware(const DvbtRfChannel& ch) {
     return false;
 #else
     (void)ch;
+    (void)forScan;
     return false;
 #endif
 }
@@ -579,7 +594,7 @@ bool DvbtEngine::collectSi(int dwellMs) {
     MpegTsParser parser;
     std::vector<uint8_t> buf(188 * 128);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(dwellMs);
-    while (std::chrono::steady_clock::now() < deadline) {
+    while (scanning_.load() && std::chrono::steady_clock::now() < deadline) {
         const ssize_t n = ::read(dvr, buf.data(), buf.size());
         if (n > 0) parser.push(buf.data(), static_cast<size_t>(n));
         else if (n < 0 && errno == EOVERFLOW) continue;
@@ -632,7 +647,7 @@ void DvbtEngine::playbackLoop() {
         }
     }
     const DvbtRfChannel* rf = findDvbtChannel(chosen.channel);
-    if (!rf || !tuneHardware(*rf)) {
+    if (!rf || !tuneHardware(*rf, false)) {
         std::lock_guard<std::mutex> lock(mu_);
         if (!playStop_.load()) status_.message = "Could not lock the multiplex";
         playing_ = false;

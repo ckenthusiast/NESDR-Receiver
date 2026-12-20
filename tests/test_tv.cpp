@@ -59,6 +59,15 @@ std::vector<uint8_t> pmtSection() {
     return s;
 }
 
+std::vector<uint8_t> nitSection() {
+    // NIT actual: one transport stream, logical-channel descriptor 0x83,
+    // service 1 -> LCN 1.
+    std::vector<uint8_t> s = {0x40, 0xB0, 0x19, 0x00, 0x01, 0xC1, 0x00, 0x00, 0xF0, 0x00, 0xF0, 0x0C,
+                              0x00, 0x01, 0x00, 0x02, 0xF0, 0x06, 0x83, 0x04, 0x00, 0x01, 0x80, 0x01};
+    appendCrc(s);
+    return s;
+}
+
 std::vector<uint8_t> sdtSection() {
     // service 1, descriptor 0x48, provider "BBC", name "BBC One" with charset prefix 0x15
     const uint8_t provider[] = {'B', 'B', 'C'};
@@ -134,6 +143,36 @@ void test_tv() {
     MpegTsParser reject;
     reject.push(bad.data(), bad.size());
     check(!reject.havePat(), "PAT with a bad CRC is rejected");
+
+    MpegTsParser nitParser;
+    auto nit = makePacket(0x0010, true, withPointer(nitSection()));
+    nitParser.push(pat.data(), pat.size());
+    nitParser.push(pmt.data(), pmt.size());
+    nitParser.push(sdt.data(), sdt.size());
+    check(!nitParser.haveNit(), "NIT is absent until PID 0x10 is fed");
+    nitParser.push(nit.data(), nit.size());
+    check(nitParser.haveNit(), "NIT on PID 0x10 is accepted and parsed");
+    bool sawLcn = false;
+    for (const auto& svc : nitParser.services()) {
+        if (svc.programNumber != 1) continue;
+        sawLcn = true;
+        check(svc.lcn == 1, "NIT logical channel descriptor sets LCN 1");
+    }
+    check(sawLcn, "NIT LCN is attached to service 1");
+
+    MpegTsParser ignored;
+    auto other = makePacket(0x0012, true, withPointer(nitSection()));
+    ignored.push(other.data(), other.size());
+    check(!ignored.haveNit(), "a NIT-shaped section on an unrelated PID is ignored");
+
+    DvbtEngine flags;
+    flags.stopPlayback();
+    check(flags.lockWaitCancelled(false), "playback lock wait stops after stopPlayback");
+    flags.armScanFlagsForTest();
+    check(!flags.lockWaitCancelled(true), "scan lock wait continues after stopPlayback");
+    check(!flags.lockWaitCancelled(false), "startScan clears the playback stop flag");
+    flags.stopScan();
+    check(flags.lockWaitCancelled(true), "stop scan cancels the scan lock wait");
 
     const auto dir = std::filesystem::temp_directory_path() / "nesdr-tv-test";
     std::filesystem::remove_all(dir);
