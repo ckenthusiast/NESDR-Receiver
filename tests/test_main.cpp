@@ -32,6 +32,7 @@ int main() {
     test_hardware();
     test_tv();
     test_quick_list();
+    test_rf_explorer();
 
     std::cout << "Checks: " << g_checks << "  Failures: " << g_failures << "\n";
     return g_failures == 0 ? 0 : 1;

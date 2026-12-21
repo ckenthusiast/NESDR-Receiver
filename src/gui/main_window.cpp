@@ -43,6 +43,8 @@ MainWindow::MainWindow() {
 
 MainWindow::~MainWindow() {
     persist();
+    explorer_.stop();
+    explorer_.database().saveAtomic();
     leaveTvTab();
     dab_.leave();
     audio_.stop();
@@ -165,6 +167,11 @@ bool MainWindow::init() {
     if (!quickList_.load()) {
         quickList_.importSavedScans(configDir() / "dab_scan.json", configDir() / "dvbt_channels.json");
     }
+    explorer_.database().setPath(configDir() / "rf_explorer_db.json");
+    explorer_.database().load();
+    std::snprintf(explorerSessionNotes_, sizeof(explorerSessionNotes_), "%s", explorer_.database().sessionNotes().c_str());
+    explorerNotesLoaded_ = true;
+    syncExplorerCatalog();
     drivers_.refresh();
     const bool startInDvbt = sidebarTab_ == 4 && tvMode_ == 0;
     if (startInDvbt) {
@@ -290,6 +297,8 @@ void MainWindow::persist() {
     }
     saveSession(sessionConfigPath(), session_);
     radio_.bookmarks().save(bookmarksPath());
+    explorer_.database().setSessionNotes(explorerSessionNotes_);
+    explorer_.database().saveAtomic();
 }
 
 double MainWindow::stepHz() const {
@@ -340,7 +349,16 @@ void MainWindow::finishSdrSwitch() {
     sdrSwitchPending_ = false;
     drivers_.refresh();
     radio_.setHotplugPaused(watchingDvbt());
-    if (!watchingDvbt()) radio_.autoConnect();
+    if (explorerStartPending_ && !drivers_.switching()) {
+        explorerStartPending_ = false;
+        releaseDongleForExplorer();
+        if (!explorer_.start()) {
+            radio_.setHotplugPaused(false);
+            radio_.autoConnect();
+        }
+        return;
+    }
+    if (!watchingDvbt() && !explorerOwnsDongle()) radio_.autoConnect();
     sourceIndex_ = radio_.sourceKind() == SourceKind::IqFile ? 1 : 0;
     if (dab_.active() && radio_.hardwareConnected()) {
         dab_.leave();
@@ -384,7 +402,7 @@ bool MainWindow::sdrDriverHeld() const {
 }
 
 void MainWindow::drawDriverNotice() {
-    if (sidebarTab_ != 0 && sidebarTab_ != 2) return;
+    if (sidebarTab_ != 0 && sidebarTab_ != 2 && sidebarTab_ != 5) return;
     if (!sdrDriverHeld() && !drivers_.switching()) return;
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));
     ImGui::TextWrapped("%s", drivers_.switching() ? "Switching the NESDR to SDR…"
@@ -397,9 +415,21 @@ void MainWindow::drawDriverNotice() {
 void MainWindow::tick() {
     tickTv();
     finishSdrSwitch();
+    applyExplorerTune();
     logQuickListFinds();
     applyPendingQuickTune();
     drivers_.refresh();
+    // RF Explorer keeps the NESDR until the sweep is paused or stopped.
+    if (explorerOwnsDongle() || explorerStartPending_) {
+        radio_.setHotplugPaused(true);
+        if (radio_.hardwareConnected()) radio_.releaseHardware();
+        return;
+    }
+    if (explorer_.running() && explorer_.paused() && !explorerTunePending_ && !radio_.hardwareConnected() &&
+        !watchingDvbt()) {
+        radio_.setHotplugPaused(false);
+        radio_.autoConnect();
+    }
     // While the user is watching or scanning DVB-T, leave dvb_usb_rtl28xxu attached.
     if (watchingDvbt() || drivers_.switching() || sdrSwitchPending_ || dvbtSwitchPending_) {
         radio_.setHotplugPaused(true);
@@ -470,7 +500,7 @@ void MainWindow::frame() {
     drawTopTabs();
     drawScanBar();
 
-    const bool dedicated = sidebarTab_ == 2 || sidebarTab_ == 3 || sidebarTab_ == 4;
+    const bool dedicated = sidebarTab_ == 2 || sidebarTab_ == 3 || sidebarTab_ == 4 || sidebarTab_ == 5;
     const bool showSdrReturn = !watchingDvbt() && (sdrDriverHeld() || drivers_.switching());
     const float statusH = showSdrReturn ? 56.0f : 30.0f;
     const float drawerH = (!dedicated && drawerOpen_) ? drawerHeight_ : 0.0f;
@@ -479,7 +509,11 @@ void MainWindow::frame() {
     sidebarWidth_ = std::clamp(sidebarWidth_, 300.0f, 560.0f);
 
     const float quickW = 280.0f;
-    if (dedicated) {
+    if (sidebarTab_ == 5) {
+        ImGui::BeginChild("rf_explorer", ImVec2(avail.x, bodyH), true);
+        drawExplorerTab();
+        ImGui::EndChild();
+    } else if (dedicated) {
         ImGui::BeginChild("dedicated", ImVec2(std::max(320.0f, avail.x - quickW - 8.0f), bodyH), true);
         if (sidebarTab_ == 2) drawDabTab();
         else if (sidebarTab_ == 3) drawCivilianTab();
@@ -719,8 +753,8 @@ void MainWindow::drawSpectrum() {
 }
 
 void MainWindow::drawTopTabs() {
-    const char* labels[] = {"Basic", "Advanced", "DAB / DAB+", "Civilian Radio", "TV"};
-    for (int i = 0; i < 5; ++i) {
+    const char* labels[] = {"Basic", "Advanced", "DAB / DAB+", "Civilian Radio", "TV", "RF Explorer"};
+    for (int i = 0; i < 6; ++i) {
         if (i) ImGui::SameLine();
         const bool on = sidebarTab_ == i;
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
@@ -740,6 +774,7 @@ void MainWindow::setMainTab(int tab) {
 }
 
 void MainWindow::enterDabTab() {
+    if (explorerOwnsDongle()) return;
     if (dabTabEntered_ && dab_.active()) return;
     if (sdrDriverHeld() && !drivers_.switching()) requestSdrDriver();
     else if (!drivers_.switching() && !radio_.hardwareConnected()) radio_.autoConnect();

@@ -82,6 +82,7 @@ void MainWindow::logQuickListFinds() {
 }
 
 void MainWindow::activateQuickEntry(const QuickEntry& entry) {
+    if (explorerOwnsDongle()) return;
     pendingQuick_ = entry;
     quickTunePending_ = true;
     if (quickKindIsDab(entry.kind)) {

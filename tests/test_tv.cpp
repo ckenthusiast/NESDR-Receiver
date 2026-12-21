@@ -1,6 +1,7 @@
 #include "test_api.hpp"
 
 #include "tv/analog_tv.hpp"
+#include "tv/dvb_paths.hpp"
 #include "tv/dvbt_engine.hpp"
 #include "tv/mpeg_ts.hpp"
 
@@ -192,8 +193,14 @@ void test_tv() {
     check(dvbt.loadChannels(), "saved Freeview channels load");
     check(dvbt.services().size() == 1 && dvbt.services().front().name == "BBC ONE Wales",
           "loaded channel list keeps the real Freeview service");
-    dvbt.startScan(false);
-    check(!dvbt.status().scanning, "scan without a DVB frontend does not start");
+    if (dvbtFrontendPresent()) {
+        // Percy and other hosts with the dongle already in DVB mode must not fail
+        // the no-frontend guard. Leave the live frontend alone.
+        check(true, "live DVB frontend present; no-frontend scan guard skipped");
+    } else {
+        dvbt.startScan(false);
+        check(!dvbt.status().scanning, "scan without a DVB frontend does not start");
+    }
     check(std::filesystem::file_size(store) == before, "scan without hardware leaves dvbt_channels.json unchanged");
     {
         std::ifstream in(store);

@@ -111,6 +111,8 @@ set(NESDR_CORE_SOURCES
   src/tv/mpeg_ts.cpp
   src/tv/dvbt_engine.cpp
   src/tv/analog_tv.cpp
+  src/explorer/rf_explorer_db.cpp
+  src/explorer/rf_explorer_engine.cpp
 )
 
 add_subdirectory(third_party/welle)
@@ -231,6 +233,7 @@ if(NESDR_BUILD_GUI)
     src/gui/main_window_civilian.cpp
     src/gui/main_window_tv.cpp
     src/gui/main_window_quick.cpp
+    src/gui/main_window_explorer.cpp
     src/gui/stb_image_impl.cpp
   )
   target_include_directories(nesdr-receiver PRIVATE ${miniaudio_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
@@ -288,6 +291,7 @@ if(NESDR_BUILD_TESTS)
     tests/test_hardware.cpp
     tests/test_tv.cpp
     tests/test_quick_list.cpp
+    tests/test_rf_explorer.cpp
     tests/test_main.cpp
   )
   add_executable(nesdr_tests ${NESDR_TEST_SOURCES})

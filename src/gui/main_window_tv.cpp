@@ -38,6 +38,7 @@ void MainWindow::uploadTvTexture(const std::vector<uint8_t>& rgb, int width, int
 }
 
 void MainWindow::enterTvTab() {
+    if (explorerOwnsDongle()) return;
     if (tvMode_ == 0) enterDvbtMode();
     else enterAnalogMode();
 }

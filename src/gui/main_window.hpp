@@ -4,6 +4,7 @@
 #include "audio/audio_engine.hpp"
 #include "civilian/civilian_db.hpp"
 #include "dab/dab_engine.hpp"
+#include "explorer/rf_explorer_engine.hpp"
 #include "gui/spectrum_view.hpp"
 #include "tv/analog_tv.hpp"
 #include "tv/driver_manager.hpp"
@@ -46,6 +47,9 @@ private:
     void drawDabTab();
     void drawCivilianTab();
     void drawTvTab();
+    void drawExplorerTab();
+    void drawExplorerOverview();
+    void drawExplorerInspector();
     void setMainTab(int tab);
     void enterDabTab();
     void leaveDabTab();
@@ -65,6 +69,12 @@ private:
     void applyPendingQuickTune();
     bool sdrDriverHeld() const;
     bool watchingDvbt() const;
+    bool explorerOwnsDongle() const;
+    void syncExplorerCatalog();
+    void releaseDongleForExplorer();
+    void startExplorerScan();
+    void tuneExplorerSignal(const RfExplorerSignal& signal);
+    void applyExplorerTune();
     size_t pullOutputAudio(float* out, size_t n);
     void uploadTvTexture(const std::vector<uint8_t>& rgb, int width, int height, unsigned& texture, int& texW,
                          int& texH);
@@ -95,6 +105,7 @@ private:
     AnalogTvEngine analog_;
     DriverManager drivers_;
     QuickList quickList_;
+    RfExplorerEngine explorer_;
     CivilianRadioDb civilian_;
     AudioEngine audio_;
     SpectrumView spectrumView_;
@@ -106,7 +117,7 @@ private:
     ImFont* fontMono_ = nullptr;
     ImFont* fontVfo_ = nullptr;
 
-    int sidebarTab_ = 0;  // 0 Basic, 1 Advanced, 2 DAB / DAB+, 3 Civilian Radio, 4 TV
+    int sidebarTab_ = 0;  // 0 Basic, 1 Advanced, 2 DAB / DAB+, 3 Civilian Radio, 4 TV, 5 RF Explorer
     bool sidebarPicked_ = false;
     bool drawerOpen_ = true;
     int drawerTab_ = 1;
@@ -194,6 +205,32 @@ private:
     unsigned analogTexture_ = 0;
     int analogTexW_ = 0;
     int analogTexH_ = 0;
+    int explorerPreset_ = 0;
+    char explorerStartMhz_[32] = "24.0";
+    char explorerEndMhz_[32] = "1766.0";
+    float explorerSnr_ = 10.0f;
+    int explorerFft_ = 4096;
+    int explorerDwell_ = 16;
+    float explorerOverlap_ = 0.75f;
+    bool explorerContinuous_ = true;
+    char explorerQuery_[64] = {};
+    float explorerMinSnr_ = 0.0f;
+    int explorerMinHits_ = 0;
+    float explorerMinBw_ = 0.0f;
+    int explorerSort_ = 0;
+    bool explorerSortDesc_ = false;
+    int explorerList_ = 0;
+    std::string explorerSelected_;
+    std::string explorerEditId_;
+    char explorerName_[96] = {};
+    char explorerNotes_[160] = {};
+    char explorerSessionNotes_[256] = {};
+    bool explorerNotesLoaded_ = false;
+    bool explorerClearConfirm_ = false;
+    bool explorerStartPending_ = false;
+    bool explorerTunePending_ = false;
+    RfExplorerSignal pendingExplorerTune_{};
+    std::string explorerExportStatus_;
 };
 
 }  // namespace nesdr

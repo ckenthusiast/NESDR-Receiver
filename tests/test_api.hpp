@@ -43,3 +43,4 @@ void test_civilian_radio();
 void test_hardware();
 void test_tv();
 void test_quick_list();
+void test_rf_explorer();
