@@ -104,6 +104,10 @@ public:
 
     bool loadChannels();
     bool saveChannels() const;
+    // When the saved list is empty, restore DVB-T rows from quick_list.json.
+    bool seedFromQuickList(const std::filesystem::path& quickListPath);
+    // Replaces the saved list only when the finished scan found at least one channel.
+    void commitScanResults(std::vector<DvbtService> found);
 
 private:
     void scanLoop(bool includeVhf);
@@ -115,7 +119,7 @@ private:
     bool readHardwareStats(DvbtStatus& st);
     void closeHardware();
     void closeHardwareLocked();
-    bool collectSi(int dwellMs);
+    bool collectSi(int dwellMs, std::vector<DvbtService>& found);
     std::filesystem::path storePath_;
     std::atomic<bool> active_{false};
     std::atomic<bool> scanning_{false};

@@ -119,16 +119,7 @@ void MainWindow::applyPendingQuickTune() {
     if (quickKindIsDab(entry.kind)) {
         if (!radio_.hardwareConnected()) return;
         if (!dab_.active()) enterDabTab();
-        if (!entry.channel.empty() && dab_.status().block != entry.channel) dab_.tuneBlock(entry.channel);
-        dab_.tick();
-        const auto st = dab_.status();
-        bool ready = entry.serviceId == 0;
-        for (const auto& svc : st.services) {
-            if ((entry.serviceId != 0 && svc.serviceId == entry.serviceId) || svc.label == entry.name) ready = true;
-        }
-        if (!ready) return;
-        if (entry.serviceId != 0) dab_.playServiceId(entry.serviceId);
-        else if (!entry.name.empty()) dab_.playService(entry.name);
+        dab_.requestService(entry.channel, entry.serviceId, entry.name);
         quickTunePending_ = false;
         return;
     }

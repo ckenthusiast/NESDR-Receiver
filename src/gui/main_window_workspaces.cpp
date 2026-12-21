@@ -170,7 +170,9 @@ void MainWindow::setWorkspace(Workspace next) {
     sidebarPicked_ = true;
     if (next == Workspace::Dab) {
         enterDabTab();
-        if (!session_.dabService.empty() && dab_.status().serviceLabel.empty()) dab_.playService(session_.dabService);
+        if (!session_.dabService.empty() && dab_.status().serviceLabel.empty()) {
+            dab_.requestService(dab_.status().block, 0, session_.dabService);
+        }
         return;
     }
     if (next == Workspace::Tv) {
@@ -663,8 +665,7 @@ void MainWindow::drawDabWorkspace() {
                 if (bookmark.favourite && bookmark.name == svc.label && bookmark.group == "DAB") favourite = true;
             }
             if (ImGui::Selectable(svc.label.c_str(), svc.label == st.serviceLabel)) {
-                dab_.tuneBlock(hit.block);
-                dab_.playService(svc.label);
+                dab_.requestService(hit.block, svc.serviceId, svc.label);
                 session_.dabService = svc.label;
             }
             ImGui::SameLine();
@@ -685,9 +686,14 @@ void MainWindow::drawDabWorkspace() {
     ImGui::SameLine();
     ImGui::BeginChild("dab_now", ImVec2(0, avail.y), true);
     ImGui::TextDisabled("Now Playing");
-    if (fontVfo_) ImGui::PushFont(fontVfo_);
-    ImGui::TextWrapped("%s", st.serviceLabel.empty() ? "Select a station" : st.serviceLabel.c_str());
-    if (fontVfo_) ImGui::PopFont();
+    if (dab_.servicePending()) {
+        ImGui::TextWrapped("Tuning %s — waiting for %s...", dab_.pendingBlock().c_str(), dab_.pendingLabel().c_str());
+    } else {
+        if (fontVfo_) ImGui::PushFont(fontVfo_);
+        ImGui::TextWrapped("%s", st.serviceLabel.empty() ? "Select a station" : st.serviceLabel.c_str());
+        if (fontVfo_) ImGui::PopFont();
+    }
+    if (!st.message.empty()) ImGui::TextWrapped("%s", st.message.c_str());
     ImGui::Text("%s   %s   %.3f MHz", st.ensemble.empty() ? "No ensemble" : st.ensemble.c_str(),
                 st.block.empty() ? "-" : st.block.c_str(), st.frequencyHz / 1e6);
     if (!st.codec.empty()) {
@@ -742,12 +748,17 @@ void MainWindow::drawTvWorkspace() {
         ImGui::SetNextItemWidth(-1);
         ImGui::InputTextWithHint("##tv_search", "Search channels", tvQuery_, sizeof(tvQuery_));
         if (tvMode_ == 0) {
-            if (dvbt_.status().scanning) {
+            const auto scanStatus = dvbt_.status();
+            if (scanStatus.scanning) {
                 if (ImGui::Button("Stop scan")) dvbt_.stopScan();
             } else if (ImGui::Button("Scan Freeview SD")) {
                 dvbt_.startScan(false);
             }
-            if (dvbt_.status().scanning) ImGui::ProgressBar(dvbt_.status().scanProgress, ImVec2(-1, 0));
+            if (scanStatus.scanning) ImGui::ProgressBar(scanStatus.scanProgress, ImVec2(-1, 0));
+            if (drivers_.switching()) ImGui::TextUnformatted("Switching to DVB-T…");
+            if (!drivers_.status().empty()) ImGui::TextWrapped("Driver  %s", drivers_.status().c_str());
+            if (!scanStatus.message.empty()) ImGui::TextWrapped("%s", scanStatus.message.c_str());
+            if (!scanStatus.scanLine.empty()) ImGui::TextWrapped("%s", scanStatus.scanLine.c_str());
             auto services = dvbt_.services();
             std::sort(services.begin(), services.end(), [](const DvbtService& a, const DvbtService& b) {
                 if (a.lcn != b.lcn) return a.lcn < b.lcn;
@@ -837,6 +848,9 @@ void MainWindow::drawTvWorkspace() {
         ImGui::Text("Lock %s   %s   mux %.3f MHz   %s", st.locked ? "yes" : "no",
                     st.playingName.empty() ? "no channel" : st.playingName.c_str(), st.frequencyHz / 1e6,
                     drivers_.status().c_str());
+        if (drivers_.switching()) ImGui::TextUnformatted("Switching to DVB-T…");
+        if (!st.message.empty()) ImGui::TextWrapped("%s", st.message.c_str());
+        if (!st.scanLine.empty()) ImGui::TextWrapped("%s", st.scanLine.c_str());
         if (!drivers_.frontendPresent() && !drivers_.switching() && ImGui::Button("Switch to DVB-T")) requestDvbDriver();
     } else {
         ImGui::Text("Analogue  %.3f MHz   %s", analog_.visionHz() / 1e6, analog_.locked() ? "locked" : "searching");

@@ -49,4 +49,37 @@ void test_dab() {
     check(st.message == "Connect NESDR SMArt v5 to receive DAB / DAB+",
           "disconnected DAB asks for the NESDR");
     dab.leave();
+
+    DabEngine pending;
+    pending.attach(&radio);
+    check(pending.enter(), "DAB pending-service engine opens without a dongle");
+    pending.tuneBlock("12A");
+    DabServiceInfo cymru;
+    cymru.serviceId = 0xc185;
+    cymru.label = "BBC Radio Cymru  ";
+    cymru.codec = "DAB";
+    pending.setServicesForTest({cymru});
+    pending.requestService("12A", 0xc185, "BBC Radio Cymru");
+    check(!pending.servicePending(), "already-tuned DAB service plays without retuning");
+    check(pending.lastPlayRequestId() == 0xc185, "already-tuned DAB service matches by service ID");
+    check(pending.status().services.size() == 1, "immediate DAB play leaves the current ensemble in place");
+
+    pending.requestService("12A", 0, "  BBC Radio Cymru ");
+    check(!pending.servicePending(), "trimmed DAB label matches the padded ensemble label");
+
+    pending.requestService("11D", 0xc221, "BBC Radio 2");
+    check(pending.servicePending(), "a service on another block stays pending until the ensemble arrives");
+    check(pending.status().block == "11D", "pending DAB request retunes to the requested block");
+    check(pending.status().services.empty(), "retuning clears the previous ensemble services");
+    check(pending.lastPlayRequestId() == 0xc185, "pending DAB request does not play before services arrive");
+    pending.tick();
+    check(pending.servicePending(), "DAB tick keeps waiting while the new ensemble is empty");
+    DabServiceInfo radio2;
+    radio2.serviceId = 0xc221;
+    radio2.label = "BBC Radio 2";
+    pending.setServicesForTest({radio2});
+    pending.tick();
+    check(!pending.servicePending(), "DAB tick plays the pending service once the ensemble arrives");
+    check(pending.lastPlayRequestId() == 0xc221, "pending DAB auto-play uses the arrived service ID");
+    pending.leave();
 }

@@ -215,6 +215,54 @@ void test_tv() {
     loaded.setStorePath(store);
     check(loaded.loadChannels(), "DVB-T channel list loads");
     check(loaded.services().size() == 1, "DVB-T channel JSON round-trip keeps the real service");
+
+    dvbt.commitScanResults({});
+    check(dvbt.services().size() == 1 && dvbt.services().front().name == "BBC ONE Wales",
+          "a scan that finds 0 channels keeps the saved Freeview list");
+    {
+        std::ifstream in(store);
+        std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        check(json.find("BBC ONE Wales") != std::string::npos, "a zero-channel scan does not overwrite dvbt_channels.json");
+    }
+    dvbt.armScanFlagsForTest();
+    dvbt.commitScanResults({});
+    dvbt.stopScan();
+    check(dvbt.services().size() == 1 && dvbt.services().front().serviceId == 4222,
+          "stopping a scan with 0 channels keeps the saved Freeview list");
+
+    const auto seedDir = dir / "seed";
+    std::filesystem::create_directories(seedDir);
+    const auto emptyStore = seedDir / "dvbt_channels.json";
+    {
+        std::ofstream out(emptyStore);
+        out << "{\n  \"channels\": []\n}\n";
+    }
+    {
+        std::ofstream out(seedDir / "quick_list.json");
+        out << "{\n  \"entries\": [\n"
+               "    {\"type\": \"DVB-T\", \"name\": \"BBC ONE Wales\", \"channel\": \"PSB1\", "
+               "\"frequency_hz\": 474000000, \"service_id\": 4222, \"video_pid\": 101, "
+               "\"audio_pid\": 102, \"lcn\": 1},\n"
+               "    {\"type\": \"DAB+\", \"name\": \"Jazz FM\", \"channel\": \"11A\", "
+               "\"frequency_hz\": 216928000, \"service_id\": 51927}\n"
+               "  ]\n}\n";
+    }
+    DvbtEngine seeded;
+    seeded.setStorePath(emptyStore);
+    check(seeded.enter(), "DVB-T opens with an empty channel file");
+    check(seeded.services().size() == 1 && seeded.services().front().name == "BBC ONE Wales",
+          "empty dvbt_channels.json is seeded from DVB-T quick-list entries");
+    check(seeded.services().front().channel == 21 && seeded.services().front().videoPid == 101 &&
+              seeded.services().front().audioPid == 102 && seeded.services().front().lcn == 1,
+          "seeded Freeview rows keep mux channel, PIDs, and LCN");
+    {
+        std::ifstream in(emptyStore);
+        std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        check(json.find("BBC ONE Wales") != std::string::npos && json.find("4222") != std::string::npos,
+              "seeded Freeview channels are written back to dvbt_channels.json");
+        check(json.find("Jazz FM") == std::string::npos, "DAB quick-list rows are not imported as Freeview channels");
+    }
+    seeded.leave();
     dvbt.leave();
 
     AnalogTvDecoder pal;

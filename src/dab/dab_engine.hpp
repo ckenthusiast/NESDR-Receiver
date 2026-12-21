@@ -78,6 +78,15 @@ public:
     void tuneBlock(const std::string& block);
     void playService(const std::string& label);
     void playServiceId(uint32_t sid);
+    // Plays immediately when this block is already tuned and the service is listed.
+    // Otherwise queues the service and starts it from tick() once the ensemble arrives.
+    void requestService(const std::string& block, uint32_t serviceId, const std::string& label);
+    bool servicePending() const;
+    std::string pendingBlock() const;
+    std::string pendingLabel() const;
+    // Test seam: publish a decoded ensemble without a dongle.
+    void setServicesForTest(std::vector<DabServiceInfo> services);
+    uint32_t lastPlayRequestId() const;
     void startScan();
     void stopScan();
     void tick();
@@ -103,6 +112,7 @@ private:
     void stopHardware();
     void tuneHardware(int frequencyHz);
     void refreshHardwareServices();
+    void fulfillPendingService();
     void tickScan();
     void pushPcm(const int16_t* samples, size_t count, int rate, bool stereo);
     void saveScan() const;
@@ -116,6 +126,11 @@ private:
     std::string block_ = "12B";
     mutable std::mutex mu_;
     DabStatus status_{};
+    bool pendingActive_ = false;
+    std::string pendingBlock_;
+    uint32_t pendingServiceId_ = 0;
+    std::string pendingLabel_;
+    uint32_t lastPlayRequestId_ = 0;
     std::vector<DabScanHit> hits_;
     RingBuffer<float> audio_{48000};
 };

@@ -1,6 +1,7 @@
 #include "tv/dvbt_engine.hpp"
 
 #include "tv/dvb_paths.hpp"
+#include "tv/quick_list.hpp"
 #include "util/paths.hpp"
 
 #include <nlohmann/json.hpp>
@@ -92,6 +93,7 @@ bool DvbtEngine::frontendReady() const {
 bool DvbtEngine::enter() {
     if (active_.load()) return true;
     loadChannels();
+    if (services().empty()) seedFromQuickList(storePath_.parent_path() / "quick_list.json");
     const bool ready = frontendReady();
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -368,6 +370,56 @@ bool DvbtEngine::loadChannels() {
     return true;
 }
 
+bool DvbtEngine::seedFromQuickList(const std::filesystem::path& quickListPath) {
+    if (!services().empty()) return false;
+    QuickList list;
+    list.setPath(quickListPath);
+    if (!list.load()) return false;
+    std::vector<DvbtService> seeded;
+    for (const auto& entry : list.entries()) {
+        if (entry.kind != QuickKind::Dvbt || entry.name.empty()) continue;
+        DvbtService svc;
+        svc.name = entry.name;
+        svc.frequencyHz = entry.frequencyHz;
+        svc.serviceId = static_cast<uint16_t>(entry.serviceId);
+        svc.videoPid = entry.videoPid;
+        svc.audioPid = entry.audioPid;
+        svc.lcn = entry.lcn;
+        svc.multiplex = entry.channel;
+        for (const auto& rf : dvbtChannelTable()) {
+            if (std::fabs(rf.centerHz - entry.frequencyHz) < 1000.0) {
+                svc.channel = rf.channel;
+                break;
+            }
+        }
+        if (svc.channel == 0 && entry.channel.rfind("Ch ", 0) == 0) {
+            svc.channel = std::atoi(entry.channel.c_str() + 3);
+            if (const DvbtRfChannel* rf = findDvbtChannel(svc.channel)) svc.frequencyHz = rf->centerHz;
+        }
+        if (svc.channel == 0 && svc.frequencyHz <= 0.0) continue;
+        seeded.push_back(std::move(svc));
+    }
+    if (seeded.empty()) return false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        services_ = std::move(seeded);
+    }
+    return saveChannels();
+}
+
+void DvbtEngine::commitScanResults(std::vector<DvbtService> found) {
+    if (found.empty()) {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.message = services_.empty() ? "Scan finished with no channels" : "Scan finished with no new channels; saved list kept";
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        services_ = std::move(found);
+    }
+    saveChannels();
+}
+
 bool DvbtEngine::saveChannels() const {
     nlohmann::json j;
     j["channels"] = nlohmann::json::array();
@@ -395,10 +447,7 @@ void DvbtEngine::scanLoop(bool includeVhf) {
         if (!includeVhf && ch.vhf) continue;
         sweep.push_back(ch);
     }
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        services_.clear();
-    }
+    std::vector<DvbtService> found;
     for (size_t i = 0; i < sweep.size() && scanning_.load(); ++i) {
         const auto& ch = sweep[i];
         bool locked = false;
@@ -408,13 +457,13 @@ void DvbtEngine::scanLoop(bool includeVhf) {
             status_.channel = ch.channel;
             status_.frequencyHz = ch.centerHz;
         }
-        locked = tuneHardware(ch, true) && collectSi(2500);
+        std::vector<DvbtService> mux;
+        locked = tuneHardware(ch, true) && collectSi(2500, mux);
         if (locked) {
-            std::lock_guard<std::mutex> lock(mu_);
-            for (const auto& svc : services_) {
-                if (svc.channel != ch.channel) continue;
+            for (const auto& svc : mux) {
                 if (!names.empty()) names += ", ";
                 names += svc.name;
+                found.push_back(svc);
             }
         }
         char line[192];
@@ -431,12 +480,15 @@ void DvbtEngine::scanLoop(bool includeVhf) {
         status_.signalDb = locked ? -40.0f : -78.0f;
         status_.message = line;
     }
-    saveChannels();
+    const bool stopped = !scanning_.load();
+    commitScanResults(std::move(found));
     scanning_ = false;
     std::lock_guard<std::mutex> lock(mu_);
     status_.scanning = false;
     status_.scanProgress = 1.0f;
-    status_.message = "Scan complete";
+    if (services_.empty()) status_.message = stopped ? "Scan stopped with no channels" : "Scan complete with no channels";
+    else if (stopped) status_.message = "Scan stopped";
+    else status_.message = "Scan complete";
 }
 
 bool DvbtEngine::tuneHardware(const DvbtRfChannel& ch, bool forScan) {
@@ -569,7 +621,7 @@ void DvbtEngine::closeHardware() {
 #endif
 }
 
-bool DvbtEngine::collectSi(int dwellMs) {
+bool DvbtEngine::collectSi(int dwellMs, std::vector<DvbtService>& found) {
 #ifdef __linux__
     const std::string demuxPath = dvbtDemuxPath();
     const int demux = demuxPath.empty() ? -1 : ::open(demuxPath.c_str(), O_RDWR | O_NONBLOCK);
@@ -611,7 +663,6 @@ bool DvbtEngine::collectSi(int dwellMs) {
         freq = status_.frequencyHz;
     }
     bool any = false;
-    std::lock_guard<std::mutex> lock(mu_);
     for (const auto& ts : parser.services()) {
         if (ts.name.empty() && ts.videoPid == 0) continue;
         DvbtService svc;
@@ -623,12 +674,13 @@ bool DvbtEngine::collectSi(int dwellMs) {
         svc.lcn = ts.lcn;
         svc.name = ts.name.empty() ? ("Service " + std::to_string(ts.programNumber)) : ts.name;
         svc.provider = ts.provider;
-        services_.push_back(std::move(svc));
+        found.push_back(std::move(svc));
         any = true;
     }
     return any || parser.havePat();
 #else
     (void)dwellMs;
+    (void)found;
     return false;
 #endif
 }

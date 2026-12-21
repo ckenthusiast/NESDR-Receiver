@@ -249,8 +249,7 @@ bool MainWindow::init() {
         sidebarPicked_ = true;
         drawerOpen_ = false;
         enterDabTab();
-        dab_.tuneBlock("12B");
-        dab_.playService("BBC Radio 4");
+        dab_.requestService("12B", 0, "BBC Radio 4");
         demoStage_ = 1;
         demoStarted_ = glfwGetTime();
     }
@@ -267,7 +266,7 @@ bool MainWindow::init() {
     } else if (workspace_ == Workspace::Dab) {
         enterDabTab();
         dab_.loadSavedScan();
-        if (!session_.dabService.empty()) dab_.playService(session_.dabService);
+        if (!session_.dabService.empty()) dab_.requestService(dab_.status().block, 0, session_.dabService);
     } else if (workspace_ == Workspace::Tv) {
         enterTvTab();
         if (!session_.tvChannel.empty()) dvbt_.play(session_.tvChannel);

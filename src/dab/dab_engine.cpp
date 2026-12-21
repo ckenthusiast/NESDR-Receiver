@@ -9,6 +9,7 @@
 #include "radio-receiver.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -28,6 +29,28 @@ std::string hexEid(uint16_t eid) {
     char buf[8];
     std::snprintf(buf, sizeof(buf), "%04X", eid);
     return buf;
+}
+
+std::string trimLabel(std::string text) {
+    const auto notSpace = [](unsigned char c) { return !std::isspace(c); };
+    text.erase(text.begin(), std::find_if(text.begin(), text.end(), notSpace));
+    text.erase(std::find_if(text.rbegin(), text.rend(), notSpace).base(), text.end());
+    return text;
+}
+
+const DabServiceInfo* findService(const std::vector<DabServiceInfo>& services, uint32_t serviceId,
+                                  const std::string& label) {
+    if (serviceId != 0) {
+        for (const auto& svc : services) {
+            if (svc.serviceId == serviceId) return &svc;
+        }
+    }
+    const std::string want = trimLabel(label);
+    if (want.empty()) return nullptr;
+    for (const auto& svc : services) {
+        if (trimLabel(svc.label) == want) return &svc;
+    }
+    return nullptr;
 }
 
 }  // namespace
@@ -220,6 +243,13 @@ bool DabEngine::enter() {
 void DabEngine::leave() {
     if (!active_.load() && !radio_) return;
     scanning_ = false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        pendingActive_ = false;
+        pendingBlock_.clear();
+        pendingServiceId_ = 0;
+        pendingLabel_.clear();
+    }
     stopHardware();
     if (radio_ && radio_->dabCaptureActive()) radio_->endDabCapture();
     active_ = false;
@@ -281,18 +311,17 @@ void DabEngine::playService(const std::string& label) {
     DabServiceInfo chosen;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        for (const auto& s : status_.services) {
-            if (s.label == label) {
-                chosen = s;
-                break;
-            }
-        }
+        if (const DabServiceInfo* found = findService(status_.services, 0, label)) chosen = *found;
     }
     if (chosen.serviceId == 0 && chosen.label.empty()) return;
     playServiceId(chosen.serviceId);
 }
 
 void DabEngine::playServiceId(uint32_t sid) {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        lastPlayRequestId_ = sid;
+    }
     if (!impl_->receiver_) return;
     Service svc = impl_->receiver_->getService(sid);
     if (svc.serviceId == 0) return;
@@ -307,6 +336,89 @@ void DabEngine::playServiceId(uint32_t sid) {
             status_.subchannelId = s.subchannelId;
         }
     }
+}
+
+void DabEngine::requestService(const std::string& block, uint32_t serviceId, const std::string& label) {
+    if (!active_.load() && !enter()) return;
+    const std::string wantBlock = block.empty() ? block_ : block;
+    const std::string wantLabel = trimLabel(label);
+    DabStatus snap = status();
+    if (snap.block == wantBlock) {
+        if (const DabServiceInfo* found = findService(snap.services, serviceId, wantLabel)) {
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                pendingActive_ = false;
+                pendingBlock_.clear();
+                pendingServiceId_ = 0;
+                pendingLabel_.clear();
+            }
+            playServiceId(found->serviceId);
+            return;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        pendingActive_ = true;
+        pendingBlock_ = wantBlock;
+        pendingServiceId_ = serviceId;
+        pendingLabel_ = wantLabel;
+        status_.message = "Tuning " + wantBlock + " — waiting for " + (wantLabel.empty() ? "station" : wantLabel) + "...";
+    }
+    if (snap.block != wantBlock) tuneBlock(wantBlock);
+}
+
+bool DabEngine::servicePending() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return pendingActive_;
+}
+
+std::string DabEngine::pendingBlock() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return pendingBlock_;
+}
+
+std::string DabEngine::pendingLabel() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return pendingLabel_;
+}
+
+void DabEngine::setServicesForTest(std::vector<DabServiceInfo> services) {
+    std::lock_guard<std::mutex> lock(mu_);
+    status_.services = std::move(services);
+    status_.block = block_;
+}
+
+uint32_t DabEngine::lastPlayRequestId() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return lastPlayRequestId_;
+}
+
+void DabEngine::fulfillPendingService() {
+    std::string block;
+    uint32_t serviceId = 0;
+    std::string label;
+    std::vector<DabServiceInfo> services;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!pendingActive_) return;
+        if (status_.block != pendingBlock_) return;
+        block = pendingBlock_;
+        serviceId = pendingServiceId_;
+        label = pendingLabel_;
+        services = status_.services;
+    }
+    const DabServiceInfo* found = findService(services, serviceId, label);
+    if (!found) return;
+    const uint32_t sid = found->serviceId;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        pendingActive_ = false;
+        pendingBlock_.clear();
+        pendingServiceId_ = 0;
+        pendingLabel_.clear();
+    }
+    playServiceId(sid);
+    (void)block;
 }
 
 void DabEngine::refreshHardwareServices() {
@@ -357,6 +469,10 @@ void DabEngine::startScan() {
     {
         std::lock_guard<std::mutex> lock(mu_);
         hits_.clear();
+        pendingActive_ = false;
+        pendingBlock_.clear();
+        pendingServiceId_ = 0;
+        pendingLabel_.clear();
     }
     std::lock_guard<std::mutex> lock(mu_);
     status_.scanning = true;
@@ -429,6 +545,7 @@ void DabEngine::tick() {
         if (!impl_->message_.empty()) status_.message = impl_->message_;
         status_.signalDb = status_.snrDb - 60.0f;
     }
+    fulfillPendingService();
     tickScan();
 }
 

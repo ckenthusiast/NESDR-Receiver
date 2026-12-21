@@ -66,8 +66,7 @@ void MainWindow::refreshCivilianFilter() {
 void MainWindow::tuneCivilian(const CivilianStation& station) {
     if (station.band == "DAB") {
         setWorkspace(Workspace::Dab);
-        if (!station.dabBlock.empty()) dab_.tuneBlock(station.dabBlock);
-        if (!station.station.empty()) dab_.playService(station.station);
+        dab_.requestService(station.dabBlock, 0, station.station);
         return;
     }
     if (workspace_ == Workspace::Dab) setWorkspace(Workspace::Fm);
