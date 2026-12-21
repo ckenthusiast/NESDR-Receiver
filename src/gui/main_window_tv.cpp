@@ -178,10 +178,15 @@ void MainWindow::drawTvTab() {
         ImGui::BeginChild("tv_channels", ImVec2(0, 0), false);
         ImGui::TextUnformatted("Freeview SD channels");
         const auto services = dvbt_.services();
-        for (const auto& svc : services) {
+        for (int svcIndex = 0; svcIndex < static_cast<int>(services.size()); ++svcIndex) {
+            const auto& svc = services[static_cast<size_t>(svcIndex)];
+            ImGui::PushID(svcIndex);
+            ImGui::PushID(static_cast<int>(svc.serviceId));
             char row[160];
             std::snprintf(row, sizeof(row), "%s   Ch %d   %s", svc.name.c_str(), svc.channel, svc.multiplex.c_str());
             if (ImGui::Selectable(row, svc.name == st.playingName)) dvbt_.play(svc.name);
+            ImGui::PopID();
+            ImGui::PopID();
         }
         if (services.empty()) ImGui::TextDisabled("Scan to list multiplex services");
         ImGui::EndChild();
@@ -247,10 +252,14 @@ void MainWindow::drawTvTab() {
     }
 
     ImGui::BeginChild("analog_presets", ImVec2(280, 220), true);
-    for (const auto& preset : analogTvPresets()) {
+    const auto& presets = analogTvPresets();
+    for (int presetIndex = 0; presetIndex < static_cast<int>(presets.size()); ++presetIndex) {
+        const auto& preset = presets[static_cast<size_t>(presetIndex)];
+        ImGui::PushID(presetIndex);
         char row[80];
         std::snprintf(row, sizeof(row), "%s  %.2f", preset.name, preset.visionHz / 1e6);
         if (ImGui::Selectable(row, std::fabs(analog_.visionHz() - preset.visionHz) < 1.0)) analog_.tune(preset.visionHz);
+        ImGui::PopID();
     }
     ImGui::EndChild();
     ImGui::SameLine();

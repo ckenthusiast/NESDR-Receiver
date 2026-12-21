@@ -149,6 +149,10 @@ bool MainWindow::init() {
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.IniFilename = nullptr;
+#ifdef NDEBUG
+    // Release builds keep the fixed IDs, and hide the programmer conflict overlay from end users.
+    io.ConfigDebugHighlightIdConflicts = false;
+#endif
     loadFonts();
     applyDarkTheme();
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
@@ -807,10 +811,12 @@ void MainWindow::drawBasic() {
     const Region regions[] = {Region::UkEu, Region::UsNa, Region::All};
     for (int i = 0; i < 3; ++i) {
         if (i) ImGui::SameLine();
+        ImGui::PushID(i);
         const bool on = radio_.region() == regions[i];
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
         if (ImGui::Button(regionName(regions[i]))) applyRegion(regions[i]);
         if (on) ImGui::PopStyleColor();
+        ImGui::PopID();
     }
 
     const float half = (ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f;
@@ -846,11 +852,13 @@ void MainWindow::drawBasic() {
     ImGui::PushItemWidth(-1.0f);
     if (!names.empty() && ImGui::BeginCombo("##band", bands[static_cast<size_t>(current)].name.c_str())) {
         for (int i = 0; i < static_cast<int>(bands.size()); ++i) {
+            ImGui::PushID(i);
             const bool sel = i == current;
             if (ImGui::Selectable(bands[static_cast<size_t>(i)].name.c_str(), sel)) {
                 current = i;
                 radio_.applyBand(bands[static_cast<size_t>(i)]);
             }
+            ImGui::PopID();
         }
         ImGui::EndCombo();
     }
@@ -898,10 +906,16 @@ void MainWindow::drawBasic() {
     ImGui::Separator();
     ImGui::TextUnformatted("Favourites");
     ImGui::BeginChild("favs", ImVec2(0, 72), false);
-    for (const auto& b : radio_.bookmarks().favourites()) {
+    const auto favourites = radio_.bookmarks().favourites();
+    for (int i = 0; i < static_cast<int>(favourites.size()); ++i) {
+        const auto& b = favourites[static_cast<size_t>(i)];
+        ImGui::PushID(i);
+        ImGui::PushID(b.id.c_str());
         char lab[96];
         std::snprintf(lab, sizeof(lab), "%s   %.4f", b.name.c_str(), b.frequencyHz / 1e6);
         if (ImGui::Selectable(lab)) tuneBookmark(b);
+        ImGui::PopID();
+        ImGui::PopID();
     }
     ImGui::EndChild();
     ImGui::EndChild();
@@ -938,9 +952,11 @@ void MainWindow::drawAdvanced() {
     ImGui::TextUnformatted("Sample rate");
     if (ImGui::BeginCombo("##rate", rateLabel)) {
         for (int i = 0; i < static_cast<int>(rates.size()); ++i) {
+            ImGui::PushID(i);
             char lab[32];
             std::snprintf(lab, sizeof(lab), "%.3f MSPS", rates[static_cast<size_t>(i)] / 1e6);
             if (ImGui::Selectable(lab, i == rateIdx)) radio_.setSampleRate(rates[static_cast<size_t>(i)]);
+            ImGui::PopID();
         }
         ImGui::EndCombo();
     }
@@ -1131,10 +1147,12 @@ void MainWindow::drawDrawer() {
                                   "RTTY / Digital", "ISM / Telemetry", "Unknown"};
             for (int i = 0; i < 13; ++i) {
                 if (i) ImGui::SameLine();
+                ImGui::PushID(i);
                 const bool on = scanCategory_ == cats[i];
                 if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
                 if (ImGui::SmallButton(cats[i])) scanCategory_ = cats[i];
                 if (on) ImGui::PopStyleColor();
+                ImGui::PopID();
             }
             std::vector<ScanSignal> rows;
             if (scanView_ == 0) rows = radio_.currentScanSignals();
@@ -1146,8 +1164,10 @@ void MainWindow::drawDrawer() {
                     ImGui::SetNextItemWidth(260);
                     if (ImGui::BeginCombo("Session", sessions[static_cast<size_t>(scanSession_)].started.c_str())) {
                         for (int i = 0; i < static_cast<int>(sessions.size()); ++i) {
+                            ImGui::PushID(i);
                             if (ImGui::Selectable(sessions[static_cast<size_t>(i)].started.c_str(), i == scanSession_))
                                 scanSession_ = i;
+                            ImGui::PopID();
                         }
                         ImGui::EndCombo();
                     }
@@ -1180,9 +1200,9 @@ void MainWindow::drawDrawer() {
                 ImGui::TableHeadersRow();
                 for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
                     const auto& h = rows[static_cast<size_t>(i)];
+                    ImGui::PushID(i);
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    ImGui::PushID(i);
                     const bool selected = scanSelected_ == i;
                     char freqLab[32];
                     std::snprintf(freqLab, sizeof(freqLab), "%.4f", h.frequencyHz / 1e6);
@@ -1194,7 +1214,6 @@ void MainWindow::drawDrawer() {
                     if (ImGui::IsItemHovered() && !h.dbDescription.empty()) {
                         ImGui::SetTooltip("%s\n%s", h.dbLabel.c_str(), h.dbDescription.c_str());
                     }
-                    ImGui::PopID();
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(h.dbLabel.empty() ? "-" : h.dbLabel.c_str());
                     ImGui::TableNextColumn();
@@ -1217,7 +1236,6 @@ void MainWindow::drawDrawer() {
                     ImGui::TableNextColumn();
                     ImGui::Text("%d", h.hitCount);
                     ImGui::TableNextColumn();
-                    ImGui::PushID(i);
                     if (ImGui::SmallButton("Tune")) radio_.tuneSignal(h);
                     ImGui::SameLine();
                     if (ImGui::SmallButton("*")) {
@@ -1270,16 +1288,24 @@ void MainWindow::drawDrawer() {
                             }),
                             found.end());
             }
-            for (const auto& b : found) {
+            for (int bookmarkIndex = 0; bookmarkIndex < static_cast<int>(found.size()); ++bookmarkIndex) {
+                const auto& b = found[static_cast<size_t>(bookmarkIndex)];
+                ImGui::PushID(bookmarkIndex);
+                ImGui::PushID(b.id.c_str());
                 char lab[128];
                 std::snprintf(lab, sizeof(lab), "%s  %s  %.4f", b.name.c_str(), b.channel.c_str(), b.frequencyHz / 1e6);
                 if (ImGui::Selectable(lab)) tuneBookmark(b);
+                ImGui::PopID();
+                ImGui::PopID();
             }
             ImGui::EndChild();
             ImGui::SameLine();
             ImGui::BeginChild("stdch", ImVec2(0, 0), true);
             ImGui::TextUnformatted("Standard channels");
-            for (const auto& ch : standardChannelsFor(radio_.region())) {
+            const auto channels = standardChannelsFor(radio_.region());
+            for (int channelIndex = 0; channelIndex < static_cast<int>(channels.size()); ++channelIndex) {
+                const auto& ch = channels[static_cast<size_t>(channelIndex)];
+                ImGui::PushID(channelIndex);
                 ImGui::PushID(ch.id.c_str());
                 char lab[128];
                 std::snprintf(lab, sizeof(lab), "%s  %s  %.4f", ch.label.c_str(), ch.name.c_str(), ch.frequencyHz / 1e6);
@@ -1303,6 +1329,7 @@ void MainWindow::drawDrawer() {
                     radio_.bookmarks().save(bookmarksPath());
                 }
                 ImGui::PopID();
+                ImGui::PopID();
             }
             ImGui::EndChild();
             ImGui::EndTabItem();
@@ -1318,17 +1345,20 @@ void MainWindow::drawDrawer() {
                 ImGui::TableSetupColumn("Play");
                 ImGui::TableSetupColumn("Size");
                 ImGui::TableHeadersRow();
-                for (const auto& r : wavs) {
+                for (int wavIndex = 0; wavIndex < static_cast<int>(wavs.size()); ++wavIndex) {
+                    const auto& r = wavs[static_cast<size_t>(wavIndex)];
                     // IQ wav captures are stereo; still list audio wavs here.
+                    ImGui::PushID(wavIndex);
+                    ImGui::PushID(r.path.string().c_str());
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(r.name.c_str());
                     ImGui::TableNextColumn();
-                    ImGui::PushID(r.name.c_str());
                     if (ImGui::SmallButton("Play")) {
                         radio_.audioPlayer().load(r.path);
                         radio_.audioPlayer().play();
                     }
+                    ImGui::PopID();
                     ImGui::PopID();
                     ImGui::TableNextColumn();
                     ImGui::Text("%.1f KB", r.bytes / 1024.0);
@@ -1346,11 +1376,14 @@ void MainWindow::drawDrawer() {
             }
             ImGui::Separator();
             ImGui::TextUnformatted("IQ captures");
-            for (const auto& r : iqs) {
+            for (int iqIndex = 0; iqIndex < static_cast<int>(iqs.size()); ++iqIndex) {
+                const auto& r = iqs[static_cast<size_t>(iqIndex)];
+                ImGui::PushID(iqIndex);
                 ImGui::PushID(r.path.string().c_str());
                 ImGui::TextUnformatted(r.name.c_str());
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Replay IQ in Spectrum")) radio_.loadIqFile(r.path);
+                ImGui::PopID();
                 ImGui::PopID();
             }
             ImGui::EndTabItem();
@@ -1364,10 +1397,12 @@ void MainWindow::drawDrawer() {
             const char* protos[] = {"All", "RDS", "CW", "APRS", "POCSAG", "RTTY", "ADS-B"};
             for (int i = 0; i < 7; ++i) {
                 ImGui::SameLine();
+                ImGui::PushID(i);
                 const bool on = msgProtocol_ == protos[i];
                 if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
                 if (ImGui::SmallButton(protos[i])) msgProtocol_ = protos[i];
                 if (on) ImGui::PopStyleColor();
+                ImGui::PopID();
             }
             auto msgs = radio_.decodedMessages();
             if (ImGui::Button("Export Messages")) {
@@ -1718,10 +1753,12 @@ void MainWindow::drawFreqBrowser() {
                           "Time Signal", "Utility", "ISM / IoT", "Pager", "Navigation", "Astronomy"};
     for (int i = 0; i < 13; ++i) {
         if (i) ImGui::SameLine();
+        ImGui::PushID(i);
         const bool on = freqCategory_ == cats[i];
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
         if (ImGui::SmallButton(cats[i])) freqCategory_ = cats[i];
         if (on) ImGui::PopStyleColor();
+        ImGui::PopID();
     }
     const char* layers[] = {"All", "User", "Spot", "Imported", "EiBi", "Allocation"};
     ImGui::SetNextItemWidth(140);
@@ -1764,6 +1801,8 @@ void MainWindow::drawFreqBrowser() {
         ImGui::TableHeadersRow();
         for (int i = 0; i < static_cast<int>(shown.size()); ++i) {
             const auto& e = shown[static_cast<size_t>(i)];
+            ImGui::PushID(i);
+            ImGui::PushID(e.id.c_str());
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             if (e.range) ImGui::Text("%.3f-%.3f", e.startHz / 1e6, e.endHz / 1e6);
@@ -1786,7 +1825,6 @@ void MainWindow::drawFreqBrowser() {
             ImGui::TextUnformatted(preview.c_str());
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", e.description.c_str());
             ImGui::TableNextColumn();
-            ImGui::PushID(i);
             if (ImGui::SmallButton("Tune")) {
                 const double hz = e.range ? 0.5 * (e.startHz + e.endHz) : e.frequencyHz;
                 const DemodMode mode = e.recommendedMode.empty() ? radio_.demod().mode
@@ -1798,6 +1836,7 @@ void MainWindow::drawFreqBrowser() {
             if (ImGui::SmallButton("Edit Label")) {
                 openLabelEditor(e.range ? 0.5 * (e.startHz + e.endHz) : e.frequencyHz, e.layer == FreqLayer::User ? e.id : "");
             }
+            ImGui::PopID();
             ImGui::PopID();
         }
         ImGui::EndTable();

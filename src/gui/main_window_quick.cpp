@@ -162,10 +162,12 @@ void MainWindow::drawQuickList() {
     const char* chips[] = {"All", "DAB", "TV"};
     for (int i = 0; i < 3; ++i) {
         if (i) ImGui::SameLine();
+        ImGui::PushID(i);
         const bool on = quickFilter_ == i;
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
         if (ImGui::SmallButton(chips[i])) quickFilter_ = i;
         if (on) ImGui::PopStyleColor();
+        ImGui::PopID();
     }
 
     ImGui::BeginChild("quick_rows", ImVec2(0, 0), false);

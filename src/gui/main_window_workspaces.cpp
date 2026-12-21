@@ -572,10 +572,12 @@ void MainWindow::drawSwWorkspace() {
                                {"13m", 21.650e6}, {"11m", 25.800e6}};
     for (int i = 0; i < 14; ++i) {
         if (i && i != 7) ImGui::SameLine();
+        ImGui::PushID(i);
         if (ImGui::SmallButton(bands[i].name)) {
             swHz_ = bands[i].hz;
             listenToFrequency(swHz_, DemodMode::AM, 10000.0f);
         }
+        ImGui::PopID();
     }
     auto cfg = radio_.demod();
     const char* modes[] = {"AM", "USB", "LSB", "CW"};
@@ -642,13 +644,20 @@ void MainWindow::drawDabWorkspace() {
     ImGui::InputTextWithHint("##dab_ensemble", "Ensemble filter", dabEnsemble_, sizeof(dabEnsemble_));
     const auto hits = dab_.scanHits();
     ImGui::BeginChild("dab_hits", ImVec2(0, 0), true);
-    for (const auto& hit : hits) {
+    for (int hitIndex = 0; hitIndex < static_cast<int>(hits.size()); ++hitIndex) {
+        const auto& hit = hits[static_cast<size_t>(hitIndex)];
         if (!matchesQuery(hit.ensemble + " " + hit.block, dabEnsemble_)) continue;
+        ImGui::PushID(hitIndex);
+        ImGui::PushID(hit.block.c_str());
+        ImGui::PushID(hit.ensemble.c_str());
         ImGui::Separator();
         ImGui::Text("%s  %s", hit.block.c_str(), hit.ensemble.c_str());
-        for (const auto& svc : hit.services) {
+        for (int svcIndex = 0; svcIndex < static_cast<int>(hit.services.size()); ++svcIndex) {
+            const auto& svc = hit.services[static_cast<size_t>(svcIndex)];
             if (!matchesQuery(svc.label, dabQuery_)) continue;
-            ImGui::PushID((hit.block + svc.label).c_str());
+            ImGui::PushID(svcIndex);
+            ImGui::PushID(static_cast<int>(svc.serviceId));
+            ImGui::PushID(svc.label.c_str());
             bool favourite = false;
             for (const auto& bookmark : radio_.bookmarks().all()) {
                 if (bookmark.favourite && bookmark.name == svc.label && bookmark.group == "DAB") favourite = true;
@@ -663,7 +672,12 @@ void MainWindow::drawDabWorkspace() {
                 toggleStationFavourite(svc.label, hit.frequencyHz, DemodMode::WFM, 150000.0f, "DAB");
             }
             ImGui::PopID();
+            ImGui::PopID();
+            ImGui::PopID();
         }
+        ImGui::PopID();
+        ImGui::PopID();
+        ImGui::PopID();
     }
     if (hits.empty()) ImGui::TextDisabled("Scan DAB to fill this list from the dongle.");
     ImGui::EndChild();
@@ -740,24 +754,33 @@ void MainWindow::drawTvWorkspace() {
                 return a.name < b.name;
             });
             ImGui::BeginChild("tv_channels", ImVec2(0, 0), true);
-            for (const auto& svc : services) {
+            for (int svcIndex = 0; svcIndex < static_cast<int>(services.size()); ++svcIndex) {
+                const auto& svc = services[static_cast<size_t>(svcIndex)];
                 if (!matchesQuery(svc.name, tvQuery_)) continue;
+                ImGui::PushID(svcIndex);
+                ImGui::PushID(static_cast<int>(svc.serviceId));
                 char row[160];
                 std::snprintf(row, sizeof(row), "%d  %s\n%.3f MHz", svc.lcn, svc.name.c_str(), svc.frequencyHz / 1e6);
                 if (ImGui::Selectable(row, svc.name == dvbt_.status().playingName, 0, ImVec2(0, 36))) {
                     dvbt_.play(svc.name);
                     session_.tvChannel = svc.name;
                 }
+                ImGui::PopID();
+                ImGui::PopID();
             }
             if (services.empty()) ImGui::TextDisabled("Scan to list Freeview channels.");
             ImGui::EndChild();
         } else {
             ImGui::BeginChild("analog_channels", ImVec2(0, 0), true);
-            for (const auto& preset : analogTvPresets()) {
+            const auto& presets = analogTvPresets();
+            for (int presetIndex = 0; presetIndex < static_cast<int>(presets.size()); ++presetIndex) {
+                const auto& preset = presets[static_cast<size_t>(presetIndex)];
                 if (!matchesQuery(preset.name, tvQuery_)) continue;
+                ImGui::PushID(presetIndex);
                 char row[96];
                 std::snprintf(row, sizeof(row), "%s  %.2f MHz", preset.name, preset.visionHz / 1e6);
                 if (ImGui::Selectable(row, std::fabs(analog_.visionHz() - preset.visionHz) < 1.0)) analog_.tune(preset.visionHz);
+                ImGui::PopID();
             }
             ImGui::EndChild();
         }
@@ -888,10 +911,12 @@ void MainWindow::drawDatabaseWorkspace() {
     std::snprintf(labels[4], sizeof(labels[4]), "Bookmarks");
     for (int i = 0; i < 5; ++i) {
         if (i) ImGui::SameLine();
+        ImGui::PushID(i);
         const bool on = databaseTab_ == i;
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.32f, 0.42f, 1));
         if (ImGui::Button(labels[i])) databaseTab_ = i;
         if (on) ImGui::PopStyleColor();
+        ImGui::PopID();
     }
     ImGui::Separator();
     if (databaseTab_ == 3) {
@@ -902,11 +927,17 @@ void MainWindow::drawDatabaseWorkspace() {
         ImGui::SetNextItemWidth(240);
         ImGui::InputText("Search bookmarks", bookmarkQuery_, sizeof(bookmarkQuery_));
         ImGui::BeginChild("bookmark_rows", ImVec2(0, 0), true);
-        for (const auto& bookmark : radio_.bookmarks().search(bookmarkQuery_)) {
+        const auto bookmarks = radio_.bookmarks().search(bookmarkQuery_);
+        for (int bookmarkIndex = 0; bookmarkIndex < static_cast<int>(bookmarks.size()); ++bookmarkIndex) {
+            const auto& bookmark = bookmarks[static_cast<size_t>(bookmarkIndex)];
+            ImGui::PushID(bookmarkIndex);
+            ImGui::PushID(bookmark.id.c_str());
             char row[160];
             std::snprintf(row, sizeof(row), "%s   %.4f MHz   %s", bookmark.name.c_str(), bookmark.frequencyHz / 1e6,
                           demodModeName(bookmark.mode));
             if (ImGui::Selectable(row)) listenToFrequency(bookmark.frequencyHz, bookmark.mode, bookmark.bandwidthHz);
+            ImGui::PopID();
+            ImGui::PopID();
         }
         ImGui::EndChild();
         return;
@@ -978,7 +1009,10 @@ void MainWindow::drawDatabaseWorkspace() {
                 specs->SpecsDirty = false;
             }
         }
-        for (const auto& row : rows) {
+        for (int rowIndex = 0; rowIndex < static_cast<int>(rows.size()); ++rowIndex) {
+            const auto& row = rows[static_cast<size_t>(rowIndex)];
+            ImGui::PushID(rowIndex);
+            ImGui::PushID(row.id.c_str());
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             char freq[48];
@@ -996,6 +1030,8 @@ void MainWindow::drawDatabaseWorkspace() {
             ImGui::Text("%.1f kHz", row.maxBandwidthKhz);
             ImGui::TableNextColumn();
             ImGui::Text("%lld", static_cast<long long>(row.lastSeenUtc));
+            ImGui::PopID();
+            ImGui::PopID();
         }
         ImGui::EndTable();
     }
@@ -1016,9 +1052,11 @@ void MainWindow::drawRecordingsWorkspace() {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     ImGui::BeginChild("rec_list", ImVec2(avail.x * 0.62f, avail.y), true);
     ImGui::TextUnformatted("WAV recordings");
-    for (const auto& rec : wavs) {
+    for (int wavIndex = 0; wavIndex < static_cast<int>(wavs.size()); ++wavIndex) {
+        const auto& rec = wavs[static_cast<size_t>(wavIndex)];
         if (!matchesQuery(rec.name, recordingQuery_)) continue;
-        ImGui::PushID(rec.name.c_str());
+        ImGui::PushID(wavIndex);
+        ImGui::PushID(rec.path.string().c_str());
         if (ImGui::Selectable(rec.name.c_str(), selectedRecording_ == rec.path.string())) selectedRecording_ = rec.path.string();
         ImGui::SameLine();
         if (ImGui::SmallButton("Play")) {
@@ -1041,12 +1079,15 @@ void MainWindow::drawRecordingsWorkspace() {
         ImGui::SameLine();
         if (ImGui::SmallButton("Delete")) std::filesystem::remove(rec.path);
         ImGui::PopID();
+        ImGui::PopID();
     }
     if (wavs.empty()) ImGui::TextDisabled("No WAV recordings yet.");
     ImGui::Separator();
     ImGui::TextUnformatted("IQ captures");
-    for (const auto& rec : iqs) {
+    for (int iqIndex = 0; iqIndex < static_cast<int>(iqs.size()); ++iqIndex) {
+        const auto& rec = iqs[static_cast<size_t>(iqIndex)];
         if (!matchesQuery(rec.name, recordingQuery_)) continue;
+        ImGui::PushID(iqIndex);
         ImGui::PushID(rec.path.string().c_str());
         ImGui::TextUnformatted(rec.name.c_str());
         ImGui::SameLine();
@@ -1058,6 +1099,7 @@ void MainWindow::drawRecordingsWorkspace() {
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Delete")) std::filesystem::remove(rec.path);
+        ImGui::PopID();
         ImGui::PopID();
     }
     if (iqs.empty()) ImGui::TextDisabled("No IQ captures yet.");
@@ -1110,10 +1152,12 @@ void MainWindow::drawStatusWorkspace() {
     const Region regions[] = {Region::UkEu, Region::UsNa, Region::All};
     for (int i = 0; i < 3; ++i) {
         if (i) ImGui::SameLine();
+        ImGui::PushID(i);
         if (ImGui::RadioButton(regionName(regions[i]), radio_.region() == regions[i])) {
             applyRegion(regions[i]);
             amStepKhz_ = regions[i] == Region::UsNa ? 10 : 9;
         }
+        ImGui::PopID();
     }
 
     ImGui::Separator();

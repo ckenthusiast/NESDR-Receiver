@@ -117,11 +117,19 @@ void MainWindow::drawCivilianTab() {
         const char* base[] = {"All", "UK", "US", "Europe"};
         const char* baseLabel[] = {"All", "UK", "US", "Europe (All)"};
         for (int i = 0; i < 4; ++i) {
+            ImGui::PushID(i);
             if (ImGui::Selectable(baseLabel[i], civCountry_ == base[i])) civCountry_ = base[i];
+            ImGui::PopID();
         }
-        for (const auto& c : civilian_.countries()) {
+        const auto countries = civilian_.countries();
+        for (int countryIndex = 0; countryIndex < static_cast<int>(countries.size()); ++countryIndex) {
+            const auto& c = countries[static_cast<size_t>(countryIndex)];
             if (c == "UK" || c == "US") continue;
+            ImGui::PushID(countryIndex);
+            ImGui::PushID(c.c_str());
             if (ImGui::Selectable(c.c_str(), civCountry_ == c)) civCountry_ = c;
+            ImGui::PopID();
+            ImGui::PopID();
         }
         ImGui::EndCombo();
     }
@@ -130,10 +138,12 @@ void MainWindow::drawCivilianTab() {
     const char* bandLabels[] = {"All", "FM", "AM / MW / LW", "DAB / DAB+"};
     for (int i = 0; i < 4; ++i) {
         if (i) ImGui::SameLine();
+        ImGui::PushID(i);
         const bool on = civBand_ == bands[i];
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
         if (ImGui::Button(bandLabels[i])) civBand_ = bands[i];
         if (on) ImGui::PopStyleColor();
+        ImGui::PopID();
     }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(240);
@@ -145,11 +155,13 @@ void MainWindow::drawCivilianTab() {
         ImGui::SetNextItemWidth(160);
         if (ImGui::BeginCombo("City", kCities[std::clamp(civCity_, 0, 14)].name)) {
             for (int i = 0; i < 15; ++i) {
+                ImGui::PushID(i);
                 if (ImGui::Selectable(kCities[i].name, civCity_ == i)) {
                     civCity_ = i;
                     civLat_ = kCities[i].lat;
                     civLon_ = kCities[i].lon;
                 }
+                ImGui::PopID();
             }
             ImGui::EndCombo();
         }
@@ -192,6 +204,8 @@ void MainWindow::drawCivilianTab() {
         while (clipper.Step()) {
             for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
                 const auto& s = civilian_.stations()[static_cast<size_t>(civRows_[static_cast<size_t>(row)])];
+                ImGui::PushID(row);
+                ImGui::PushID(civRows_[static_cast<size_t>(row)]);
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
                 ImGui::TextUnformatted(s.station.c_str());
@@ -209,7 +223,6 @@ void MainWindow::drawCivilianTab() {
                 if (s.band == "DAB") ImGui::TextUnformatted(s.ensemble.c_str());
                 else ImGui::TextUnformatted(s.rdsPs.c_str());
                 ImGui::TableSetColumnIndex(6);
-                ImGui::PushID(row);
                 if (ImGui::SmallButton("Tune")) tuneCivilian(s);
                 ImGui::TableSetColumnIndex(7);
                 if (ImGui::SmallButton("★ Save")) {
@@ -224,6 +237,7 @@ void MainWindow::drawCivilianTab() {
                     radio_.bookmarks().add(b);
                     radio_.bookmarks().save(bookmarksPath());
                 }
+                ImGui::PopID();
                 ImGui::PopID();
             }
         }

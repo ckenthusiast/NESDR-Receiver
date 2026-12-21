@@ -412,7 +412,10 @@ void MainWindow::drawExplorerTab() {
                 ImGui::TableSetupColumn("Duty");
                 ImGui::TableSetupColumn("Note");
                 ImGui::TableHeadersRow();
-                for (const auto& row : rows) {
+                for (int rowIndex = 0; rowIndex < static_cast<int>(rows.size()); ++rowIndex) {
+                    const auto& row = rows[static_cast<size_t>(rowIndex)];
+                    ImGui::PushID(rowIndex);
+                    ImGui::PushID(row.id.c_str());
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
                     const bool selected = explorerSelected_ == row.id;
@@ -435,7 +438,6 @@ void MainWindow::drawExplorerTab() {
                     ImGui::TextUnformatted(row.known ? row.service.c_str() : row.interestingReason.c_str());
                     if (!row.known && kinds[t] == RfListKind::Unknown) {
                         ImGui::SameLine();
-                        ImGui::PushID(row.id.c_str());
                         if (ImGui::SmallButton("Identify")) {
                             explorerSelected_ = row.id;
                             explorerEditId_.clear();
@@ -444,8 +446,9 @@ void MainWindow::drawExplorerTab() {
                         if (ImGui::SmallButton(row.starred ? "Unstar" : "Interesting")) {
                             explorer_.database().star(row.id, !row.starred);
                         }
-                        ImGui::PopID();
                     }
+                    ImGui::PopID();
+                    ImGui::PopID();
                 }
                 ImGui::EndTable();
             }

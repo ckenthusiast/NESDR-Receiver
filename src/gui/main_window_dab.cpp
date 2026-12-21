@@ -60,6 +60,7 @@ void MainWindow::drawDabTab() {
     const auto& blocks = dabBandIII();
     for (size_t i = 0; i < blocks.size(); ++i) {
         if (i && i % 10 != 0) ImGui::SameLine();
+        ImGui::PushID(static_cast<int>(i));
         const bool selected = st.block == blocks[i].name;
         if (blocks[i].ukPreferred) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.38f, 0.28f, 1));
         if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
@@ -72,6 +73,7 @@ void MainWindow::drawDabTab() {
             ImGui::SetTooltip("%.3f MHz%s", blocks[i].frequencyHz / 1e6,
                               blocks[i].ukPreferred ? "  ·  UK multiplex block" : "");
         }
+        ImGui::PopID();
     }
     ImGui::TextDisabled("Green blocks are the UK set: 7D and 8A–12D. 5A 174.928 MHz through 13F 239.200 MHz.");
 
@@ -104,22 +106,34 @@ void MainWindow::drawDabTab() {
     }
     ImGui::Separator();
     ImGui::TextUnformatted("Services");
-    for (const auto& svc : st.services) {
+    for (int svcIndex = 0; svcIndex < static_cast<int>(st.services.size()); ++svcIndex) {
+        const auto& svc = st.services[static_cast<size_t>(svcIndex)];
+        ImGui::PushID(svcIndex);
+        ImGui::PushID(static_cast<int>(svc.serviceId));
         const bool playing = svc.label == st.serviceLabel;
         char row[160];
         std::snprintf(row, sizeof(row), "%s   %s   %d kbps   subch %d", svc.label.c_str(), svc.codec.c_str(),
                       svc.bitrateKbps, svc.subchannelId);
         if (ImGui::Selectable(row, playing)) dab_.playService(svc.label);
+        ImGui::PopID();
+        ImGui::PopID();
     }
     if (st.services.empty()) ImGui::TextDisabled("No services yet");
     const auto hits = dab_.scanHits();
     if (!hits.empty()) {
         ImGui::Separator();
         ImGui::Text("Scan hits  %d", static_cast<int>(hits.size()));
-        for (const auto& hit : hits) {
+        for (int hitIndex = 0; hitIndex < static_cast<int>(hits.size()); ++hitIndex) {
+            const auto& hit = hits[static_cast<size_t>(hitIndex)];
+            ImGui::PushID(hitIndex);
+            ImGui::PushID(hit.block.c_str());
+            ImGui::PushID(hit.ensemble.c_str());
             char row[128];
             std::snprintf(row, sizeof(row), "%s  %s  %s", hit.block.c_str(), hit.eid.c_str(), hit.ensemble.c_str());
             if (ImGui::Selectable(row)) dab_.tuneBlock(hit.block);
+            ImGui::PopID();
+            ImGui::PopID();
+            ImGui::PopID();
         }
     }
     ImGui::EndChild();
