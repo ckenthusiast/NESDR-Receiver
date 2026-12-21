@@ -1,0 +1,1168 @@
+#include "gui/main_window.hpp"
+
+#include "dab/dab_bands.hpp"
+#include "freqdb/freq_db.hpp"
+#include "record/audio_player.hpp"
+#include "util/paths.hpp"
+
+#include "imgui.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace nesdr {
+namespace {
+
+std::string lowerCopy(std::string text) {
+    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+bool matchesQuery(const std::string& text, const char* query) {
+    if (!query || !query[0]) return true;
+    return lowerCopy(text).find(lowerCopy(query)) != std::string::npos;
+}
+
+bool regionAllowsCountry(Region region, const std::string& country) {
+    if (region == Region::All || country.empty()) return true;
+    if (region == Region::UsNa) return country == "US" || country == "USA" || country == "United States";
+    return country != "US" && country != "USA" && country != "United States";
+}
+
+struct StationRow {
+    std::string name;
+    std::string detail;
+    double hz = 0.0;
+    DemodMode mode = DemodMode::WFM;
+    float bandwidthHz = 150000.0f;
+    bool favourite = false;
+};
+
+}  // namespace
+
+void MainWindow::noteDiagnostic(const std::string& line) {
+    diagnosticLog_.push_back(line);
+    if (diagnosticLog_.size() > 200) diagnosticLog_.erase(diagnosticLog_.begin());
+}
+
+bool MainWindow::ribbonButton(const char* label, Workspace workspace, int dotKind) {
+    const bool active = workspace_ == workspace;
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+    if (active) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.28f, 0.36f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.34f, 0.44f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.16f, 0.32f, 0.42f, 1.0f));
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.09f, 0.11f, 0.14f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.15f, 0.19f, 0.24f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.13f, 0.17f, 0.22f, 1.0f));
+    }
+    const bool clicked = ImGui::Button(label, ImVec2(0, 30));
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar();
+    const ImVec2 min = ImGui::GetItemRectMin();
+    const ImVec2 max = ImGui::GetItemRectMax();
+    if (active) {
+        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(min.x + 8.0f, max.y - 3.0f), ImVec2(max.x - 8.0f, max.y),
+                                                  IM_COL32(78, 196, 214, 255), 2.0f);
+    }
+    if (dotKind != 0) {
+        ImU32 color = IM_COL32(220, 70, 70, 255);
+        if (dotKind == 1) color = IM_COL32(70, 200, 110, 255);
+        else if (dotKind == 2) color = IM_COL32(230, 170, 60, 255);
+        else if (dotKind == 4) {
+            const float pulse = 0.45f + 0.55f * std::sin(static_cast<float>(ImGui::GetTime()) * 6.0f);
+            color = IM_COL32(80, 210, 230, static_cast<int>(pulse * 255.0f));
+        }
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(max.x - 7.0f, min.y + 7.0f), 3.5f, color);
+    }
+    if (clicked) setWorkspace(workspace);
+    return clicked;
+}
+
+void MainWindow::drawRibbon() {
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.06f, 0.07f, 0.09f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 8));
+    ImGui::BeginChild("ribbon", ImVec2(0, 50), false, ImGuiWindowFlags_NoScrollbar);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Broadcast");
+    ImGui::SameLine();
+    ribbonButton("FM", Workspace::Fm, 0);
+    ImGui::SameLine();
+    ribbonButton("AM / MW / LW", Workspace::Am, 0);
+    ImGui::SameLine();
+    ribbonButton("SW", Workspace::Sw, 0);
+    ImGui::SameLine();
+    ribbonButton("DAB / DAB+", Workspace::Dab, 0);
+    ImGui::SameLine();
+    ribbonButton("TV", Workspace::Tv, 0);
+
+    ImGui::SameLine(0, 12);
+    const ImVec2 divA = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(divA.x, divA.y + 4.0f), ImVec2(divA.x, divA.y + 28.0f),
+                                        IM_COL32(70, 82, 96, 255), 1.0f);
+    ImGui::Dummy(ImVec2(8, 30));
+    ImGui::SameLine();
+    ImGui::TextDisabled("Explore");
+    ImGui::SameLine();
+    const bool sweeping = explorer_.running() && !explorer_.paused();
+    ribbonButton("RF Scanner", Workspace::RfScanner, sweeping ? 4 : 0);
+    ImGui::SameLine();
+    ribbonButton("Database", Workspace::Database, 0);
+    ImGui::SameLine();
+    ribbonButton("Recordings", Workspace::Recordings, 0);
+
+    ImGui::SameLine(0, 12);
+    const ImVec2 divB = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(divB.x, divB.y + 4.0f), ImVec2(divB.x, divB.y + 28.0f),
+                                        IM_COL32(70, 82, 96, 255), 1.0f);
+    ImGui::Dummy(ImVec2(8, 30));
+    ImGui::SameLine();
+    ImGui::TextDisabled("System");
+    ImGui::SameLine();
+    int statusDot = 3;
+    if (drivers_.switching() || sdrSwitchPending_ || dvbtSwitchPending_) statusDot = 2;
+    else if (radio_.hardwareConnected() || drivers_.frontendPresent() || drivers_.donglePresent() ||
+             explorer_.holdsHardware()) {
+        statusDot = 1;
+    }
+    ribbonButton("Status", Workspace::Status, statusDot);
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
+void MainWindow::drawWorkspace() {
+    switch (workspace_) {
+        case Workspace::Am: drawAmWorkspace(); break;
+        case Workspace::Sw: drawSwWorkspace(); break;
+        case Workspace::Dab: drawDabWorkspace(); break;
+        case Workspace::Tv: drawTvWorkspace(); break;
+        case Workspace::RfScanner: drawRfScannerWorkspace(); break;
+        case Workspace::Database: drawDatabaseWorkspace(); break;
+        case Workspace::Recordings: drawRecordingsWorkspace(); break;
+        case Workspace::Status: drawStatusWorkspace(); break;
+        case Workspace::Fm:
+        default: drawFmWorkspace(); break;
+    }
+}
+
+void MainWindow::setWorkspace(Workspace next) {
+    if (next == workspace_) return;
+    noteDiagnostic(std::string("Workspace ") + workspaceLabel(next));
+    if (workspaceIsPassive(next)) {
+        workspace_ = next;
+        sidebarTab_ = static_cast<int>(next);
+        sidebarPicked_ = true;
+        return;
+    }
+    if (explorer_.running() && !explorer_.paused() && next != Workspace::RfScanner) explorer_.pause();
+    if (next != Workspace::Dab && dab_.active()) leaveDabTab();
+    if (next != Workspace::Tv && tvSession_) leaveTvTab();
+    workspace_ = next;
+    sidebarTab_ = static_cast<int>(next);
+    sidebarPicked_ = true;
+    if (next == Workspace::Dab) {
+        enterDabTab();
+        if (!session_.dabService.empty() && dab_.status().serviceLabel.empty()) dab_.playService(session_.dabService);
+        return;
+    }
+    if (next == Workspace::Tv) {
+        enterTvTab();
+        if (!session_.tvChannel.empty() && dvbt_.status().playingName.empty()) dvbt_.play(session_.tvChannel);
+        return;
+    }
+    if (watchingDvbt() || drivers_.frontendPresent() || drivers_.dvbHoldsDongle()) requestSdrDriver();
+    else if (!radio_.hardwareConnected() && radio_.sourceKind() != SourceKind::IqFile) radio_.autoConnect();
+    applyWorkspaceTuning(next);
+}
+
+void MainWindow::applyWorkspaceTuning(Workspace workspace) {
+    auto cfg = radio_.demod();
+    cfg.squelchEnabled = false;
+    if (workspace == Workspace::Fm) {
+        cfg.mode = DemodMode::WFM;
+        cfg.bandwidthHz = defaultBandwidth(DemodMode::WFM);
+        cfg.deemphasisUs = defaultDeemphasisUs(radio_.region());
+        radio_.setDemod(cfg);
+        if (radio_.directSampling() != DirectSampling::Disabled) radio_.setDirectSampling(DirectSampling::Disabled);
+        if (radio_.vfoHz() < 87.5e6 || radio_.vfoHz() > 108.0e6) radio_.setVfo(98.0e6, true);
+        const Region keep = radio_.region();
+        if (const BandPlan* band = findBandPlan(keep == Region::UsNa ? "us-fm" : "eu-fm")) radio_.applyBand(*band);
+        radio_.setRegion(keep);
+        cfg = radio_.demod();
+        cfg.squelchEnabled = false;
+        radio_.setDemod(cfg);
+    } else if (workspace == Workspace::Am) {
+        if (amStepKhz_ != 9 && amStepKhz_ != 10) amStepKhz_ = radio_.region() == Region::UsNa ? 10 : 9;
+        const double hz = radio_.vfoHz();
+        const bool inLw = hz >= 148.0e3 && hz <= 283.0e3;
+        const bool inMw = hz >= 530.0e3 && hz <= 1700.0e3;
+        if (amBand_ == 1 || inLw) amBand_ = 1;
+        else amBand_ = 0;
+        const char* bandId = amBand_ == 1 ? "eu-lw" : (amStepKhz_ == 10 ? "us-mw" : "eu-mw");
+        const Region keep = radio_.region();
+        if (const BandPlan* band = findBandPlan(bandId)) radio_.applyBand(*band);
+        radio_.setRegion(keep);
+        radio_.setDirectSampling(DirectSampling::QBranch);
+        if (amBand_ == 1 && !inLw) radio_.setVfo(198.0e3, true);
+        if (amBand_ == 0 && !inMw) radio_.setVfo(amStepKhz_ == 10 ? 1010.0e3 : 909.0e3, true);
+        cfg = radio_.demod();
+        cfg.mode = DemodMode::AM;
+        cfg.squelchEnabled = false;
+        radio_.setDemod(cfg);
+    } else if (workspace == Workspace::Sw) {
+        const Region keep = radio_.region();
+        if (const BandPlan* band = findBandPlan(keep == Region::UsNa ? "us-sw" : "eu-sw")) radio_.applyBand(*band);
+        radio_.setRegion(keep);
+        radio_.setDirectSampling(DirectSampling::QBranch);
+        if (radio_.vfoHz() < 2.3e6 || radio_.vfoHz() > 26.1e6) radio_.setVfo(swHz_, true);
+        else swHz_ = radio_.vfoHz();
+        cfg = radio_.demod();
+        if (cfg.mode != DemodMode::USB && cfg.mode != DemodMode::LSB && cfg.mode != DemodMode::CW) cfg.mode = DemodMode::AM;
+        cfg.squelchEnabled = false;
+        radio_.setDemod(cfg);
+    } else if (workspace == Workspace::RfScanner) {
+        radio_.setDirectSampling(radio_.vfoHz() < 24.0e6 ? DirectSampling::QBranch : DirectSampling::Disabled);
+    }
+}
+
+void MainWindow::listenToFrequency(double hz, DemodMode mode, float bandwidthHz) {
+    const Workspace target = workspaceForListen(hz, bandwidthHz);
+    if (target == Workspace::Dab) {
+        setWorkspace(Workspace::Dab);
+        if (const DabBlock* block = findDabBlockByFrequency(hz)) dab_.tuneBlock(block->name);
+        return;
+    }
+    if (target == Workspace::Tv) {
+        setWorkspace(Workspace::Tv);
+        const DvbtService* best = nullptr;
+        double bestErr = 1.5e6;
+        for (const auto& svc : dvbt_.services()) {
+            const double err = std::fabs(svc.frequencyHz - hz);
+            if (err < bestErr) {
+                bestErr = err;
+                best = &svc;
+            }
+        }
+        if (best) dvbt_.play(best->name);
+        return;
+    }
+    setWorkspace(target);
+    if (target == Workspace::Am) {
+        amBand_ = (hz >= 148.0e3 && hz <= 283.0e3) ? 1 : 0;
+        applyWorkspaceTuning(Workspace::Am);
+    }
+    auto cfg = radio_.demod();
+    cfg.mode = mode;
+    cfg.bandwidthHz = bandwidthHz > 0.0f ? bandwidthHz : defaultBandwidth(mode);
+    cfg.squelchEnabled = target == Workspace::RfScanner;
+    radio_.setDemod(cfg);
+    radio_.setDirectSampling(hz < 24.0e6 ? DirectSampling::QBranch : DirectSampling::Disabled);
+    radio_.setVfo(hz, true);
+    if (target == Workspace::Sw) swHz_ = hz;
+    if (target == Workspace::RfScanner) rfScannerMode_ = 0;
+}
+
+void MainWindow::drawSignalBar(float signalDb) {
+    const float t = std::clamp((signalDb + 100.0f) / 80.0f, 0.0f, 1.0f);
+    ImGui::ProgressBar(t, ImVec2(std::max(120.0f, ImGui::GetContentRegionAvail().x - 90.0f), 0), "");
+    ImGui::SameLine();
+    ImGui::Text("%.1f dBFS", signalDb);
+}
+
+void MainWindow::drawBroadcastControls(bool showSeek, bool showScan, const char* scanLabel) {
+    auto cfg = radio_.demod();
+    if (showSeek) {
+        if (ImGui::Button("Seek -")) radio_.startSeek(-1);
+        ImGui::SameLine();
+        if (ImGui::Button("Seek +")) radio_.startSeek(1);
+        ImGui::SameLine();
+    }
+    if (showScan) {
+        if (radio_.bandScanning()) {
+            if (ImGui::Button("Stop scan")) radio_.stopSeekScan();
+        } else if (ImGui::Button(scanLabel)) {
+            radio_.startBandScan();
+        }
+        ImGui::SameLine();
+    }
+    bool clean = radio_.clean().autoClean;
+    if (ImGui::Checkbox("Auto Clean", &clean)) {
+        auto cleanCfg = radio_.clean();
+        cleanCfg.autoClean = clean;
+        radio_.setClean(cleanCfg);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Save")) saveBookmark();
+    ImGui::SameLine();
+    const bool recording = radio_.audioRecorder().recording();
+    if (ImGui::Button(recording ? "Stop WAV" : "Record WAV")) {
+        if (recording) radio_.audioRecorder().stop();
+        else radio_.startAudioRecording();
+    }
+    float volume = cfg.volume;
+    bool mute = cfg.mute;
+    ImGui::SetNextItemWidth(180);
+    if (ImGui::SliderFloat("Volume", &volume, 0.0f, 1.0f, "%.2f")) {
+        cfg.volume = volume;
+        radio_.setDemod(cfg);
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Mute", &mute)) {
+        cfg.mute = mute;
+        radio_.setDemod(cfg);
+    }
+}
+
+void MainWindow::drawStationList(const char* id, const char* bandFilter) {
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##station_search", "Search stations", stationQuery_, sizeof(stationQuery_));
+    std::vector<StationRow> rows;
+    std::unordered_map<long long, size_t> index;
+    const std::string band = bandFilter ? bandFilter : "";
+
+    auto acceptHz = [&](double hz) {
+        if (band == "FM") return hz >= 87.5e6 && hz <= 108.0e6;
+        if (band == "AM") {
+            if (amBand_ == 1) return hz >= 148.0e3 && hz <= 283.0e3;
+            return hz >= 530.0e3 && hz <= 1700.0e3;
+        }
+        if (band == "SW") return hz >= 2.3e6 && hz <= 26.1e6;
+        return true;
+    };
+    const double mergeHz = band == "FM" ? 40000.0 : 1500.0;
+    auto upsert = [&](StationRow row) {
+        if (!acceptHz(row.hz)) return;
+        if (!matchesQuery(row.name + " " + row.detail, stationQuery_)) return;
+        const long long key = static_cast<long long>(std::llround(row.hz / mergeHz));
+        for (long long delta = -1; delta <= 1; ++delta) {
+            const auto found = index.find(key + delta);
+            if (found == index.end()) continue;
+            StationRow& existing = rows[found->second];
+            if (std::fabs(existing.hz - row.hz) > mergeHz) continue;
+            if (row.favourite) existing.favourite = true;
+            if (existing.name.empty() || existing.name == "Scanned signal" ||
+                (row.favourite && !existing.favourite)) {
+                existing.name = row.name;
+                existing.detail = row.detail;
+            }
+            return;
+        }
+        index[key] = rows.size();
+        rows.push_back(std::move(row));
+    };
+
+    if (band == "SW") {
+        struct MeterBand { const char* name; double hz; };
+        const MeterBand bands[] = {{"120m", 2.400e6}, {"90m", 3.300e6}, {"75m", 3.950e6}, {"60m", 4.900e6},
+                                   {"49m", 6.050e6},  {"41m", 7.300e6}, {"31m", 9.600e6}, {"25m", 11.800e6},
+                                   {"22m", 13.700e6}, {"19m", 15.400e6}, {"16m", 17.700e6}, {"15m", 18.950e6},
+                                   {"13m", 21.650e6}, {"11m", 25.800e6}};
+        for (const auto& meter : bands) {
+            StationRow row;
+            row.name = std::string(meter.name) + " band";
+            row.hz = meter.hz;
+            row.mode = DemodMode::AM;
+            row.bandwidthHz = 10000.0f;
+            char detail[48];
+            std::snprintf(detail, sizeof(detail), "Meter band  %.3f MHz", meter.hz / 1e6);
+            row.detail = detail;
+            upsert(std::move(row));
+        }
+        for (const auto& entry : radio_.freqDb().browserRows(radio_.region(), false)) {
+            if (entry.range) continue;
+            if (entry.frequencyHz < 2.3e6 || entry.frequencyHz > 26.1e6) continue;
+            StationRow row;
+            row.name = entry.label;
+            row.hz = entry.frequencyHz;
+            row.mode = entry.recommendedMode.empty() ? DemodMode::AM : demodModeFromName(entry.recommendedMode);
+            row.bandwidthHz = entry.recommendedBandwidthHz > 0.0f ? entry.recommendedBandwidthHz : 10000.0f;
+            char detail[64];
+            std::snprintf(detail, sizeof(detail), "%s  %.3f MHz", entry.category.c_str(), row.hz / 1e6);
+            row.detail = detail;
+            upsert(std::move(row));
+        }
+    }
+
+    for (const auto& station : civilian_.stations()) {
+        const bool fm = station.band == "FM";
+        const bool am = station.band == "AM/MW" || station.band == "AM" || station.band == "MW";
+        const bool lw = station.band == "LW";
+        if (band == "FM" && !fm) continue;
+        if (band == "AM" && !am && !lw) continue;
+        if (band == "SW") continue;
+        if (!regionAllowsCountry(radio_.region(), station.country)) continue;
+        StationRow row;
+        row.name = station.station;
+        row.hz = static_cast<double>(station.freqKhz) * 1000.0;
+        row.mode = fm ? DemodMode::WFM : DemodMode::AM;
+        row.bandwidthHz = defaultBandwidth(row.mode);
+        char detail[96];
+        std::snprintf(detail, sizeof(detail), "%s  %.3f %s", station.country.c_str(), fm ? row.hz / 1e6 : row.hz / 1e3,
+                      fm ? "MHz" : "kHz");
+        row.detail = detail;
+        upsert(std::move(row));
+    }
+    for (const auto& bookmark : radio_.bookmarks().all()) {
+        if (!bookmark.favourite) continue;
+        StationRow row;
+        row.name = bookmark.name;
+        row.hz = bookmark.frequencyHz;
+        row.mode = bookmark.mode;
+        row.bandwidthHz = bookmark.bandwidthHz;
+        row.favourite = true;
+        char detail[64];
+        std::snprintf(detail, sizeof(detail), "Favourite  %.4f MHz", row.hz / 1e6);
+        row.detail = detail;
+        upsert(std::move(row));
+    }
+    for (const auto& signal : radio_.scanHistory().master()) {
+        StationRow row;
+        row.name = !signal.dbLabel.empty() ? signal.dbLabel
+                   : !signal.channelName.empty() ? signal.channelName
+                                                 : "Scanned signal";
+        row.hz = signal.frequencyHz;
+        row.mode = signal.mode;
+        row.bandwidthHz = signal.bandwidthHz;
+        char detail[64];
+        if (row.hz < 2.0e6) std::snprintf(detail, sizeof(detail), "Scanned  %.0f kHz", row.hz / 1e3);
+        else std::snprintf(detail, sizeof(detail), "Scanned  %.3f MHz", row.hz / 1e6);
+        row.detail = detail;
+        upsert(std::move(row));
+    }
+    for (auto& row : rows) {
+        for (const auto& bookmark : radio_.bookmarks().all()) {
+            if (bookmark.favourite && std::fabs(bookmark.frequencyHz - row.hz) < 1500.0) row.favourite = true;
+        }
+    }
+    std::sort(rows.begin(), rows.end(), [](const StationRow& a, const StationRow& b) {
+        if (a.favourite != b.favourite) return a.favourite;
+        return a.hz < b.hz;
+    });
+
+    ImGui::BeginChild(id, ImVec2(0, 0), true);
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(rows.size()), 40.0f);
+    while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            const auto& row = rows[static_cast<size_t>(i)];
+            ImGui::PushID(i);
+            const bool tuned = std::fabs(radio_.vfoHz() - row.hz) < 1500.0;
+            char label[192];
+            std::snprintf(label, sizeof(label), "%s\n%s", row.name.c_str(), row.detail.c_str());
+            if (ImGui::Selectable(label, tuned, 0, ImVec2(std::max(40.0f, ImGui::GetContentRegionAvail().x - 36.0f), 36.0f))) {
+                listenToFrequency(row.hz, row.mode, row.bandwidthHz);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(row.favourite ? "*" : "+")) {
+                toggleStationFavourite(row.name, row.hz, row.mode, row.bandwidthHz, band);
+            }
+            ImGui::PopID();
+        }
+    }
+    if (rows.empty()) ImGui::TextDisabled("No stations match this list yet.");
+    ImGui::EndChild();
+}
+
+void MainWindow::drawFmWorkspace() {
+    drawDriverNotice();
+    const float listW = 380.0f;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    ImGui::BeginChild("fm_stage", ImVec2(std::max(320.0f, avail.x - listW - 8.0f), avail.y), true);
+    ImGui::TextDisabled("Broadcast FM");
+    std::string ps = radio_.rdsPs();
+    while (!ps.empty() && ps.back() == ' ') ps.pop_back();
+    const std::string label = !ps.empty() ? ps : radio_.stationLabel();
+    if (fontVfo_) ImGui::PushFont(fontVfo_);
+    ImGui::Text("%.1f", radio_.vfoHz() / 1e6);
+    if (fontVfo_) ImGui::PopFont();
+    ImGui::SameLine();
+    ImGui::TextUnformatted("MHz");
+    if (fontUiBold_) ImGui::PushFont(fontUiBold_);
+    ImGui::TextWrapped("%s", label.empty() ? "No RDS name yet" : label.c_str());
+    if (fontUiBold_) ImGui::PopFont();
+    ImGui::TextDisabled("RDS PS  %s", ps.empty() ? "-" : ps.c_str());
+    ImGui::BeginChild("fm_rds", ImVec2(0, 110), true);
+    ImGui::TextUnformatted("RDS Radio Text");
+    ImGui::TextWrapped("%s", radio_.rdsRadioText().empty() ? "Waiting for Radio Text" : radio_.rdsRadioText().c_str());
+    ImGui::EndChild();
+    drawBroadcastControls(true, true, "Scan FM Band");
+    ImGui::TextUnformatted("Signal");
+    drawSignalBar(radio_.signalDb());
+    if (!radio_.hardwareConnected() && radio_.sourceKind() != SourceKind::IqFile) {
+        ImGui::TextColored(ImVec4(1, 0.82f, 0.35f, 1), "Connect NESDR SMArt v5 to listen.");
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("fm_list_wrap", ImVec2(listW, avail.y), true);
+    ImGui::TextUnformatted("FM Station List");
+    drawStationList("fm_stations", "FM");
+    ImGui::EndChild();
+}
+
+void MainWindow::drawAmWorkspace() {
+    drawDriverNotice();
+    const float listW = 380.0f;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    ImGui::BeginChild("am_stage", ImVec2(std::max(320.0f, avail.x - listW - 8.0f), avail.y), true);
+    ImGui::TextDisabled("Medium wave and long wave");
+    if (ImGui::RadioButton("MW", amBand_ == 0)) {
+        amBand_ = 0;
+        applyWorkspaceTuning(Workspace::Am);
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("LW", amBand_ == 1)) {
+        amBand_ = 1;
+        applyWorkspaceTuning(Workspace::Am);
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("9 kHz", amStepKhz_ == 9)) {
+        amStepKhz_ = 9;
+        applyWorkspaceTuning(Workspace::Am);
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("10 kHz", amStepKhz_ == 10)) {
+        amStepKhz_ = 10;
+        applyWorkspaceTuning(Workspace::Am);
+    }
+    if (ImGui::Button("- step")) radio_.setVfo(radio_.vfoHz() - amStepKhz_ * 1000.0, true);
+    ImGui::SameLine();
+    if (ImGui::Button("+ step")) radio_.setVfo(radio_.vfoHz() + amStepKhz_ * 1000.0, true);
+    if (fontVfo_) ImGui::PushFont(fontVfo_);
+    ImGui::Text("%.0f", radio_.vfoHz() / 1e3);
+    if (fontVfo_) ImGui::PopFont();
+    ImGui::SameLine();
+    ImGui::TextUnformatted("kHz");
+    ImGui::TextWrapped("%s", radio_.stationLabel().empty() ? (amBand_ == 1 ? "Long wave" : "Medium wave")
+                                                           : radio_.stationLabel().c_str());
+    auto clean = radio_.clean();
+    if (ImGui::Checkbox("Noise Blanker", &clean.noiseBlanker)) radio_.setClean(clean);
+    drawBroadcastControls(true, true, amBand_ == 1 ? "Scan LW" : "Scan MW");
+    ImGui::TextUnformatted("Signal");
+    drawSignalBar(radio_.signalDb());
+    ImGui::TextDisabled("Q-branch direct sampling is on for MW 530-1700 kHz and LW 148-283 kHz.");
+    if (!radio_.hardwareConnected() && radio_.sourceKind() != SourceKind::IqFile) {
+        ImGui::TextColored(ImVec4(1, 0.82f, 0.35f, 1), "Connect NESDR SMArt v5 to listen.");
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("am_list_wrap", ImVec2(listW, avail.y), true);
+    ImGui::TextUnformatted("MW / LW Station List");
+    drawStationList("am_stations", "AM");
+    ImGui::EndChild();
+}
+
+void MainWindow::drawSwWorkspace() {
+    drawDriverNotice();
+    const float listW = 360.0f;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    ImGui::BeginChild("sw_stage", ImVec2(std::max(320.0f, avail.x - listW - 8.0f), avail.y), true);
+    ImGui::TextDisabled("Shortwave");
+    struct MeterBand { const char* name; double hz; };
+    const MeterBand bands[] = {{"120m", 2.400e6}, {"90m", 3.300e6}, {"75m", 3.950e6}, {"60m", 4.900e6},
+                               {"49m", 6.050e6},  {"41m", 7.300e6}, {"31m", 9.600e6}, {"25m", 11.800e6},
+                               {"22m", 13.700e6}, {"19m", 15.400e6}, {"16m", 17.700e6}, {"15m", 18.950e6},
+                               {"13m", 21.650e6}, {"11m", 25.800e6}};
+    for (int i = 0; i < 14; ++i) {
+        if (i && i != 7) ImGui::SameLine();
+        if (ImGui::SmallButton(bands[i].name)) {
+            swHz_ = bands[i].hz;
+            listenToFrequency(swHz_, DemodMode::AM, 10000.0f);
+        }
+    }
+    auto cfg = radio_.demod();
+    const char* modes[] = {"AM", "USB", "LSB", "CW"};
+    int mode = cfg.mode == DemodMode::USB ? 1 : cfg.mode == DemodMode::LSB ? 2 : cfg.mode == DemodMode::CW ? 3 : 0;
+    ImGui::SetNextItemWidth(120);
+    if (ImGui::Combo("Mode", &mode, modes, 4)) {
+        cfg.mode = mode == 1 ? DemodMode::USB : mode == 2 ? DemodMode::LSB : mode == 3 ? DemodMode::CW : DemodMode::AM;
+        cfg.bandwidthHz = defaultBandwidth(cfg.mode);
+        radio_.setDemod(cfg);
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("100 Hz", swStepHz_ == 100)) swStepHz_ = 100;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("1 kHz", swStepHz_ == 1000)) swStepHz_ = 1000;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("5 kHz", swStepHz_ == 5000)) swStepHz_ = 5000;
+    if (ImGui::Button("Fine -")) radio_.setVfo(radio_.vfoHz() - swStepHz_, true);
+    ImGui::SameLine();
+    if (ImGui::Button("Fine +")) radio_.setVfo(radio_.vfoHz() + swStepHz_, true);
+    if (fontVfo_) ImGui::PushFont(fontVfo_);
+    ImGui::Text("%.3f", radio_.vfoHz() / 1e6);
+    if (fontVfo_) ImGui::PopFont();
+    ImGui::SameLine();
+    ImGui::TextUnformatted("MHz");
+    bool squelch = cfg.squelchEnabled;
+    if (ImGui::Checkbox("Squelch", &squelch)) {
+        cfg.squelchEnabled = squelch;
+        radio_.setDemod(cfg);
+    }
+    drawBroadcastControls(false, false, "");
+    ImGui::TextUnformatted("Signal");
+    drawSignalBar(radio_.signalDb());
+    ImGui::Checkbox("Compact waterfall", &swWaterfall_);
+    if (swWaterfall_) {
+        auto hit = spectrumView_.draw(radio_.spectrum(), radio_.vfoHz(), radio_.demod().bandwidthHz, radio_.demod().mode,
+                                      view_, 210.0f);
+        if (hit.tuned) radio_.setVfo(hit.tunedHz, true);
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("sw_list_wrap", ImVec2(listW, avail.y), true);
+    ImGui::TextUnformatted("Shortwave Station & Band List");
+    drawStationList("sw_stations", "SW");
+    ImGui::EndChild();
+}
+
+void MainWindow::drawDabWorkspace() {
+    drawDriverNotice();
+    if (dab_.scanHits().empty()) dab_.loadSavedScan();
+    const DabStatus st = dab_.status();
+    const float listW = 400.0f;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    ImGui::BeginChild("dab_list", ImVec2(listW, avail.y), true);
+    ImGui::TextUnformatted("DAB Station List");
+    if (st.scanning) {
+        if (ImGui::Button("Stop scan")) dab_.stopScan();
+        ImGui::ProgressBar(st.scanProgress, ImVec2(-1, 0));
+    } else if (ImGui::Button("Scan DAB")) {
+        dab_.startScan();
+    }
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##dab_search", "Search stations", dabQuery_, sizeof(dabQuery_));
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##dab_ensemble", "Ensemble filter", dabEnsemble_, sizeof(dabEnsemble_));
+    const auto hits = dab_.scanHits();
+    ImGui::BeginChild("dab_hits", ImVec2(0, 0), true);
+    for (const auto& hit : hits) {
+        if (!matchesQuery(hit.ensemble + " " + hit.block, dabEnsemble_)) continue;
+        ImGui::Separator();
+        ImGui::Text("%s  %s", hit.block.c_str(), hit.ensemble.c_str());
+        for (const auto& svc : hit.services) {
+            if (!matchesQuery(svc.label, dabQuery_)) continue;
+            ImGui::PushID((hit.block + svc.label).c_str());
+            bool favourite = false;
+            for (const auto& bookmark : radio_.bookmarks().all()) {
+                if (bookmark.favourite && bookmark.name == svc.label && bookmark.group == "DAB") favourite = true;
+            }
+            if (ImGui::Selectable(svc.label.c_str(), svc.label == st.serviceLabel)) {
+                dab_.tuneBlock(hit.block);
+                dab_.playService(svc.label);
+                session_.dabService = svc.label;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(favourite ? "*" : "+")) {
+                toggleStationFavourite(svc.label, hit.frequencyHz, DemodMode::WFM, 150000.0f, "DAB");
+            }
+            ImGui::PopID();
+        }
+    }
+    if (hits.empty()) ImGui::TextDisabled("Scan DAB to fill this list from the dongle.");
+    ImGui::EndChild();
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("dab_now", ImVec2(0, avail.y), true);
+    ImGui::TextDisabled("Now Playing");
+    if (fontVfo_) ImGui::PushFont(fontVfo_);
+    ImGui::TextWrapped("%s", st.serviceLabel.empty() ? "Select a station" : st.serviceLabel.c_str());
+    if (fontVfo_) ImGui::PopFont();
+    ImGui::Text("%s   %s   %.3f MHz", st.ensemble.empty() ? "No ensemble" : st.ensemble.c_str(),
+                st.block.empty() ? "-" : st.block.c_str(), st.frequencyHz / 1e6);
+    if (!st.codec.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s  %d kbps", st.codec.c_str(), st.bitrateKbps);
+    } else if (st.bitrateKbps > 0) {
+        ImGui::Text("%d kbps", st.bitrateKbps);
+    }
+    ImGui::BeginChild("dab_dls", ImVec2(0, 96), true);
+    ImGui::TextUnformatted("DLS");
+    ImGui::TextWrapped("%s", st.dls.empty() ? "No DLS text yet" : st.dls.c_str());
+    ImGui::EndChild();
+    ImGui::TextUnformatted("Signal");
+    drawSignalBar(st.signalDb);
+    auto cfg = radio_.demod();
+    float volume = cfg.volume;
+    bool mute = cfg.mute;
+    ImGui::SetNextItemWidth(180);
+    if (ImGui::SliderFloat("Volume", &volume, 0, 1, "%.2f")) {
+        cfg.volume = volume;
+        radio_.setDemod(cfg);
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Mute", &mute)) {
+        cfg.mute = mute;
+        radio_.setDemod(cfg);
+    }
+    const bool recording = radio_.audioRecorder().recording();
+    if (ImGui::Button(recording ? "Stop WAV" : "Record WAV")) {
+        if (recording) radio_.audioRecorder().stop();
+        else radio_.startAudioRecording();
+    }
+    if (!radio_.hardwareConnected()) ImGui::TextColored(ImVec4(1, 0.82f, 0.35f, 1), "Connect NESDR SMArt v5 for DAB.");
+    ImGui::EndChild();
+}
+
+void MainWindow::drawTvWorkspace() {
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float listW = tvTheater_ ? 0.0f : 340.0f;
+    if (!tvTheater_) {
+        ImGui::BeginChild("tv_list", ImVec2(listW, avail.y), true);
+        ImGui::TextUnformatted("TV Channel List");
+        if (ImGui::RadioButton("Freeview SD", tvMode_ == 0)) {
+            tvMode_ = 0;
+            enterDvbtMode();
+        }
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Analogue TV", tvMode_ == 1)) {
+            tvMode_ = 1;
+            enterAnalogMode();
+        }
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##tv_search", "Search channels", tvQuery_, sizeof(tvQuery_));
+        if (tvMode_ == 0) {
+            if (dvbt_.status().scanning) {
+                if (ImGui::Button("Stop scan")) dvbt_.stopScan();
+            } else if (ImGui::Button("Scan Freeview SD")) {
+                dvbt_.startScan(false);
+            }
+            if (dvbt_.status().scanning) ImGui::ProgressBar(dvbt_.status().scanProgress, ImVec2(-1, 0));
+            auto services = dvbt_.services();
+            std::sort(services.begin(), services.end(), [](const DvbtService& a, const DvbtService& b) {
+                if (a.lcn != b.lcn) return a.lcn < b.lcn;
+                return a.name < b.name;
+            });
+            ImGui::BeginChild("tv_channels", ImVec2(0, 0), true);
+            for (const auto& svc : services) {
+                if (!matchesQuery(svc.name, tvQuery_)) continue;
+                char row[160];
+                std::snprintf(row, sizeof(row), "%d  %s\n%.3f MHz", svc.lcn, svc.name.c_str(), svc.frequencyHz / 1e6);
+                if (ImGui::Selectable(row, svc.name == dvbt_.status().playingName, 0, ImVec2(0, 36))) {
+                    dvbt_.play(svc.name);
+                    session_.tvChannel = svc.name;
+                }
+            }
+            if (services.empty()) ImGui::TextDisabled("Scan to list Freeview channels.");
+            ImGui::EndChild();
+        } else {
+            ImGui::BeginChild("analog_channels", ImVec2(0, 0), true);
+            for (const auto& preset : analogTvPresets()) {
+                if (!matchesQuery(preset.name, tvQuery_)) continue;
+                char row[96];
+                std::snprintf(row, sizeof(row), "%s  %.2f MHz", preset.name, preset.visionHz / 1e6);
+                if (ImGui::Selectable(row, std::fabs(analog_.visionHz() - preset.visionHz) < 1.0)) analog_.tune(preset.visionHz);
+            }
+            ImGui::EndChild();
+        }
+        ImGui::EndChild();
+        ImGui::SameLine();
+    }
+    ImGui::BeginChild("tv_stage", ImVec2(0, avail.y), true);
+    std::vector<uint8_t> rgb;
+    int w = 0, h = 0;
+    if (tvMode_ == 0) {
+        if (dvbt_.copyFrame(rgb, w, h)) uploadTvTexture(rgb, w, h, tvTexture_, tvTexW_, tvTexH_);
+    } else if (analog_.copyFrame(rgb, w, h)) {
+        uploadTvTexture(rgb, w, h, analogTexture_, analogTexW_, analogTexH_);
+    }
+    const unsigned texture = tvMode_ == 0 ? tvTexture_ : analogTexture_;
+    const int texW = tvMode_ == 0 ? tvTexW_ : analogTexW_;
+    const float canvasW = ImGui::GetContentRegionAvail().x;
+    const float canvasH = std::max(180.0f, std::min(canvasW * 9.0f / 16.0f, ImGui::GetContentRegionAvail().y - 88.0f));
+    if (texture && texW > 0) {
+        ImGui::Image(static_cast<ImTextureID>(texture), ImVec2(canvasW, canvasH));
+    } else {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + canvasW, p.y + canvasH), IM_COL32(8, 10, 14, 255), 6.0f);
+        ImGui::Dummy(ImVec2(canvasW, canvasH));
+        ImGui::SetCursorScreenPos(ImVec2(p.x + 16.0f, p.y + canvasH * 0.5f - 8.0f));
+        ImGui::TextDisabled("Select a channel to open the 16:9 canvas");
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + canvasH + 8.0f));
+    }
+    auto cfg = radio_.demod();
+    float volume = cfg.volume;
+    bool mute = cfg.mute;
+    ImGui::SetNextItemWidth(160);
+    if (ImGui::SliderFloat("Volume", &volume, 0, 1, "%.2f")) {
+        cfg.volume = volume;
+        radio_.setDemod(cfg);
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Mute", &mute)) {
+        cfg.mute = mute;
+        radio_.setDemod(cfg);
+    }
+    ImGui::SameLine();
+    const bool recording = radio_.audioRecorder().recording();
+    if (ImGui::Button(recording ? "Stop record" : "Record")) {
+        if (recording) radio_.audioRecorder().stop();
+        else radio_.startAudioRecording();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(tvTheater_ ? "Exit theater" : "Theater")) tvTheater_ = !tvTheater_;
+    ImGui::SameLine();
+    if (ImGui::Button(tvFullscreen_ ? "Exit fullscreen" : "Fullscreen")) toggleTvFullscreen();
+    if (tvMode_ == 0) {
+        const auto st = dvbt_.status();
+        ImGui::Text("Lock %s   %s   mux %.3f MHz   %s", st.locked ? "yes" : "no",
+                    st.playingName.empty() ? "no channel" : st.playingName.c_str(), st.frequencyHz / 1e6,
+                    drivers_.status().c_str());
+        if (!drivers_.frontendPresent() && !drivers_.switching() && ImGui::Button("Switch to DVB-T")) requestDvbDriver();
+    } else {
+        ImGui::Text("Analogue  %.3f MHz   %s", analog_.visionHz() / 1e6, analog_.locked() ? "locked" : "searching");
+    }
+    ImGui::EndChild();
+}
+
+void MainWindow::drawRfScannerWorkspace() {
+    if (ImGui::RadioButton("Live VFO & Spectrum", rfScannerMode_ == 0)) rfScannerMode_ = 0;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Overnight Full-Spectrum Sweep", rfScannerMode_ == 1)) rfScannerMode_ = 1;
+    ImGui::Separator();
+    if (rfScannerMode_ == 1) {
+        drawExplorerTab();
+        return;
+    }
+    drawDriverNotice();
+    drawVfo();
+    auto cfg = radio_.demod();
+    const char* modes[] = {"WFM", "NFM", "AM", "USB", "LSB", "CW"};
+    int mode = static_cast<int>(cfg.mode);
+    ImGui::SetNextItemWidth(100);
+    if (ImGui::Combo("Mode", &mode, modes, 6)) {
+        cfg.mode = static_cast<DemodMode>(mode);
+        cfg.bandwidthHz = defaultBandwidth(cfg.mode);
+        radio_.setDemod(cfg);
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(140);
+    if (ImGui::SliderFloat("Filter", &cfg.bandwidthHz, 200.0f, 250000.0f, "%.0f Hz")) radio_.setDemod(cfg);
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Squelch", &cfg.squelchEnabled)) radio_.setDemod(cfg);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120);
+    if (ImGui::SliderFloat("##sql", &cfg.squelchDb, -90.0f, -20.0f, "%.0f dB")) radio_.setDemod(cfg);
+    drawSmeter(radio_.signalDb(), radio_.squelchOpen());
+    const float spectrumH = std::max(220.0f, ImGui::GetContentRegionAvail().y - 150.0f);
+    auto hit = spectrumView_.draw(radio_.spectrum(), radio_.vfoHz(), radio_.demod().bandwidthHz, radio_.demod().mode, view_,
+                                  spectrumH);
+    if (hit.tuned) radio_.setVfo(hit.tunedHz, true);
+    if (ImGui::CollapsingHeader("Digital Decoders")) {
+        auto toggles = radio_.decoderToggles();
+        if (ImGui::Checkbox("RDS", &toggles.rds)) radio_.setDecoderToggles(toggles);
+        ImGui::SameLine();
+        if (ImGui::Checkbox("CW", &toggles.cw)) radio_.setDecoderToggles(toggles);
+        ImGui::SameLine();
+        if (ImGui::Checkbox("POCSAG", &toggles.pocsag)) radio_.setDecoderToggles(toggles);
+        ImGui::SameLine();
+        if (ImGui::Checkbox("APRS", &toggles.aprs)) radio_.setDecoderToggles(toggles);
+        ImGui::SameLine();
+        if (ImGui::Checkbox("RTTY", &toggles.rtty)) radio_.setDecoderToggles(toggles);
+        ImGui::SameLine();
+        if (ImGui::Checkbox("ADS-B", &toggles.adsb)) radio_.setDecoderToggles(toggles);
+        ImGui::BeginChild("decoder_msgs", ImVec2(0, 110), true);
+        for (const auto& msg : radio_.decodedMessages()) {
+            ImGui::Text("%s  %.4f  %s", msg.protocol.c_str(), msg.frequencyHz / 1e6, msg.text.c_str());
+        }
+        ImGui::EndChild();
+    }
+}
+
+void MainWindow::drawDatabaseWorkspace() {
+    syncExplorerCatalog();
+    const int interestingN = explorer_.database().count(RfListKind::Interesting);
+    const int unknownN = explorer_.database().count(RfListKind::Unknown);
+    const int knownN = explorer_.database().count(RfListKind::Known);
+    char labels[5][40];
+    std::snprintf(labels[0], sizeof(labels[0]), "Interesting (%d)", interestingN);
+    std::snprintf(labels[1], sizeof(labels[1]), "Unknown (%d)", unknownN);
+    std::snprintf(labels[2], sizeof(labels[2]), "Known (%d)", knownN);
+    std::snprintf(labels[3], sizeof(labels[3]), "Frequency DB");
+    std::snprintf(labels[4], sizeof(labels[4]), "Bookmarks");
+    for (int i = 0; i < 5; ++i) {
+        if (i) ImGui::SameLine();
+        const bool on = databaseTab_ == i;
+        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.32f, 0.42f, 1));
+        if (ImGui::Button(labels[i])) databaseTab_ = i;
+        if (on) ImGui::PopStyleColor();
+    }
+    ImGui::Separator();
+    if (databaseTab_ == 3) {
+        drawFreqBrowser();
+        return;
+    }
+    if (databaseTab_ == 4) {
+        ImGui::SetNextItemWidth(240);
+        ImGui::InputText("Search bookmarks", bookmarkQuery_, sizeof(bookmarkQuery_));
+        ImGui::BeginChild("bookmark_rows", ImVec2(0, 0), true);
+        for (const auto& bookmark : radio_.bookmarks().search(bookmarkQuery_)) {
+            char row[160];
+            std::snprintf(row, sizeof(row), "%s   %.4f MHz   %s", bookmark.name.c_str(), bookmark.frequencyHz / 1e6,
+                          demodModeName(bookmark.mode));
+            if (ImGui::Selectable(row)) listenToFrequency(bookmark.frequencyHz, bookmark.mode, bookmark.bandwidthHz);
+        }
+        ImGui::EndChild();
+        return;
+    }
+
+    ImGui::SetNextItemWidth(180);
+    ImGui::InputText("Search", explorerQuery_, sizeof(explorerQuery_));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80);
+    ImGui::InputFloat("Min SNR", &explorerMinSnr_, 0, 0, "%.0f");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(70);
+    ImGui::InputInt("Min hits", &explorerMinHits_, 0, 0);
+    ImGui::SameLine();
+    if (ImGui::Button("Export CSV")) {
+        explorerExportStatus_ = explorer_.database().exportCsv(configDir() / "rf_explorer_export.csv") ? "CSV exported"
+                                                                                                      : "CSV export failed";
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Export JSON")) {
+        explorerExportStatus_ = explorer_.database().exportJson(configDir() / "rf_explorer_export.json") ? "JSON exported"
+                                                                                                         : "JSON export failed";
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear DB")) explorerClearConfirm_ = true;
+    if (explorerClearConfirm_) ImGui::OpenPopup("Clear RF Explorer database?");
+    if (ImGui::BeginPopupModal("Clear RF Explorer database?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        explorerClearConfirm_ = false;
+        ImGui::TextUnformatted("This removes every stored signal.");
+        if (ImGui::Button("Clear")) {
+            explorer_.database().clear();
+            explorer_.database().saveAtomic();
+            explorerSelected_.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (!explorerExportStatus_.empty()) ImGui::TextUnformatted(explorerExportStatus_.c_str());
+
+    RfListFilter filter;
+    filter.query = explorerQuery_;
+    filter.minSnrDb = explorerMinSnr_;
+    filter.minHits = explorerMinHits_;
+    filter.sort = static_cast<RfSortKey>(std::clamp(explorerSort_, 0, 5));
+    filter.descending = explorerSortDesc_;
+    const RfListKind kind = databaseTab_ == 0 ? RfListKind::Interesting
+                            : databaseTab_ == 1 ? RfListKind::Unknown
+                                                : RfListKind::Known;
+    const auto rows = explorer_.database().query(kind, filter);
+    const float inspectorW = 340.0f;
+    const ImVec2 body = ImGui::GetContentRegionAvail();
+    ImGui::BeginChild("db_table", ImVec2(std::max(280.0f, body.x - inspectorW - 8.0f), body.y), true);
+    if (ImGui::BeginTable("db_signals", 6,
+                          ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
+                              ImGuiTableFlags_Sortable | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Frequency", ImGuiTableColumnFlags_DefaultSort);
+        ImGui::TableSetupColumn("Peak SNR");
+        ImGui::TableSetupColumn("Hits");
+        ImGui::TableSetupColumn("Duty Cycle");
+        ImGui::TableSetupColumn("Bandwidth");
+        ImGui::TableSetupColumn("Last Seen");
+        ImGui::TableHeadersRow();
+        if (ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs()) {
+            if (specs->SpecsCount > 0) {
+                explorerSort_ = specs->Specs[0].ColumnIndex;
+                explorerSortDesc_ = specs->Specs[0].SortDirection == ImGuiSortDirection_Descending;
+                specs->SpecsDirty = false;
+            }
+        }
+        for (const auto& row : rows) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            char freq[48];
+            std::snprintf(freq, sizeof(freq), "%.4f  %s", row.peakHz / 1e6, row.name.c_str());
+            if (ImGui::Selectable(freq, explorerSelected_ == row.id, ImGuiSelectableFlags_SpanAllColumns)) {
+                explorerSelected_ = row.id;
+            }
+            ImGui::TableNextColumn();
+            ImGui::Text("%.1f", row.peakSnrDb);
+            ImGui::TableNextColumn();
+            ImGui::Text("%d", row.hitCount);
+            ImGui::TableNextColumn();
+            ImGui::Text("%.0f%%", row.dutyCyclePct);
+            ImGui::TableNextColumn();
+            ImGui::Text("%.1f kHz", row.maxBandwidthKhz);
+            ImGui::TableNextColumn();
+            ImGui::Text("%lld", static_cast<long long>(row.lastSeenUtc));
+        }
+        ImGui::EndTable();
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("db_inspector", ImVec2(inspectorW, body.y), true);
+    ImGui::TextUnformatted("Signal Inspector");
+    drawExplorerInspector();
+    ImGui::EndChild();
+}
+
+void MainWindow::drawRecordingsWorkspace() {
+    ImGui::Text("Folder  %s", radio_.recordingsPath().string().c_str());
+    ImGui::SetNextItemWidth(240);
+    ImGui::InputText("Search", recordingQuery_, sizeof(recordingQuery_));
+    auto wavs = listAudioRecordings(radio_.recordingsPath());
+    auto iqs = listIqRecordings(radio_.recordingsPath());
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    ImGui::BeginChild("rec_list", ImVec2(avail.x * 0.62f, avail.y), true);
+    ImGui::TextUnformatted("WAV recordings");
+    for (const auto& rec : wavs) {
+        if (!matchesQuery(rec.name, recordingQuery_)) continue;
+        ImGui::PushID(rec.name.c_str());
+        if (ImGui::Selectable(rec.name.c_str(), selectedRecording_ == rec.path.string())) selectedRecording_ = rec.path.string();
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Play")) {
+            radio_.audioPlayer().load(rec.path);
+            radio_.audioPlayer().play();
+            selectedRecording_ = rec.path.string();
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton(radio_.audioPlayer().playing() && selectedRecording_ == rec.path.string() ? "Pause" : "Resume")) {
+            if (selectedRecording_ != rec.path.string()) {
+                radio_.audioPlayer().load(rec.path);
+                radio_.audioPlayer().play();
+                selectedRecording_ = rec.path.string();
+            } else if (radio_.audioPlayer().playing()) {
+                radio_.audioPlayer().pause();
+            } else {
+                radio_.audioPlayer().play();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Delete")) std::filesystem::remove(rec.path);
+        ImGui::PopID();
+    }
+    if (wavs.empty()) ImGui::TextDisabled("No WAV recordings yet.");
+    ImGui::Separator();
+    ImGui::TextUnformatted("IQ captures");
+    for (const auto& rec : iqs) {
+        if (!matchesQuery(rec.name, recordingQuery_)) continue;
+        ImGui::PushID(rec.path.string().c_str());
+        ImGui::TextUnformatted(rec.name.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Replay IQ in RF Scanner")) {
+            if (radio_.loadIqFile(rec.path)) {
+                rfScannerMode_ = 0;
+                setWorkspace(Workspace::RfScanner);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Delete")) std::filesystem::remove(rec.path);
+        ImGui::PopID();
+    }
+    if (iqs.empty()) ImGui::TextDisabled("No IQ captures yet.");
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("rec_player", ImVec2(0, avail.y), true);
+    ImGui::TextUnformatted("Playback");
+    if (radio_.audioPlayer().loaded()) {
+        ImGui::TextWrapped("%s", radio_.audioPlayer().path().filename().string().c_str());
+        if (ImGui::Button(radio_.audioPlayer().playing() ? "Pause" : "Play")) {
+            if (radio_.audioPlayer().playing()) radio_.audioPlayer().pause();
+            else radio_.audioPlayer().play();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Stop")) radio_.audioPlayer().stop();
+        float progress = static_cast<float>(radio_.audioPlayer().progress());
+        if (ImGui::SliderFloat("##seek", &progress, 0.0f, 1.0f)) radio_.audioPlayer().seekFraction(progress);
+        ImGui::Text("%.1f / %.1f s", radio_.audioPlayer().positionSec(), radio_.audioPlayer().durationSec());
+    } else {
+        ImGui::TextDisabled("Select a WAV recording to play it.");
+    }
+    ImGui::EndChild();
+}
+
+void MainWindow::drawStatusWorkspace() {
+    drivers_.refresh();
+    const auto devices = radio_.devices().listRtlDevices();
+    ImGui::TextUnformatted("NESDR SMArt v5");
+    if (devices.empty() && !drivers_.donglePresent() && !drivers_.frontendPresent()) {
+        ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "Disconnected");
+    } else {
+        ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.55f, 1), "Connected");
+    }
+    for (const auto& device : devices) {
+        ImGui::BulletText("%s  %s  serial %s", device.manufacturer.c_str(), device.product.c_str(), device.serial.c_str());
+    }
+    if (devices.empty() && (drivers_.donglePresent() || drivers_.frontendPresent())) {
+        ImGui::BulletText("Dongle present  ·  tuner held by %s",
+                          drivers_.frontendPresent() || drivers_.dvbHoldsDongle() ? "dvb_usb_rtl28xxu" : "kernel driver");
+    }
+    ImGui::Text("Driver owner  %s", drivers_.frontendPresent() || drivers_.dvbHoldsDongle() ? "dvb_usb_rtl28xxu" : "librtlsdr");
+    ImGui::TextWrapped("%s", drivers_.status().c_str());
+    if (ImGui::Button("Detach DVB driver")) requestSdrDriver();
+    ImGui::SameLine();
+    if (ImGui::Button("Reattach DVB driver")) requestDvbDriver();
+    ImGui::TextDisabled("Driver handoff stays in-process. No password prompt.");
+
+    ImGui::Separator();
+    ImGui::TextUnformatted("Region");
+    const Region regions[] = {Region::UkEu, Region::UsNa, Region::All};
+    for (int i = 0; i < 3; ++i) {
+        if (i) ImGui::SameLine();
+        if (ImGui::RadioButton(regionName(regions[i]), radio_.region() == regions[i])) {
+            applyRegion(regions[i]);
+            amStepKhz_ = regions[i] == Region::UsNa ? 10 : 9;
+        }
+    }
+
+    ImGui::Separator();
+    bool gainAuto = radio_.gainAuto();
+    if (ImGui::Checkbox("Auto gain", &gainAuto)) radio_.setGainAuto(gainAuto);
+    bool agc = radio_.rtlAgc();
+    ImGui::SameLine();
+    if (ImGui::Checkbox("RTL AGC", &agc)) radio_.setRtlAgc(agc);
+    float gain = radio_.gainDb();
+    if (ImGui::SliderFloat("RF gain", &gain, 0.0f, 50.0f, "%.1f dB")) radio_.setGainDb(gain);
+    int ppm = radio_.ppm();
+    if (ImGui::SliderInt("PPM", &ppm, -50, 50)) radio_.setPpm(ppm);
+    auto spec = radio_.spectrumConfig();
+    if (ImGui::SliderInt("FFT size", &spec.fftSize, 1024, 8192)) radio_.setSpectrumConfig(spec);
+
+    ImGui::Separator();
+    auto outs = audio_.listPlaybackDevices();
+    if (!outs.empty()) {
+        std::vector<const char*> names;
+        names.reserve(outs.size());
+        for (auto& device : outs) {
+            if (device.name.empty()) device.name = "Default output";
+            names.push_back(device.name.c_str());
+        }
+        if (audioDevice_ < 0 || audioDevice_ >= static_cast<int>(names.size())) {
+            audioDevice_ = audio_.currentDevice();
+            if (audioDevice_ < 0 || audioDevice_ >= static_cast<int>(names.size())) audioDevice_ = 0;
+        }
+        ImGui::SetNextItemWidth(280);
+        if (ImGui::Combo("Audio output", &audioDevice_, names.data(), static_cast<int>(names.size()))) {
+            audio_.stop();
+            audio_.start(audioDevice_, [this](float* out, size_t n) { return pullOutputAudio(out, n); });
+        }
+    } else {
+        ImGui::TextUnformatted("Audio output  default device");
+    }
+    auto cfg = radio_.demod();
+    if (ImGui::SliderFloat("Master volume", &cfg.volume, 0.0f, 1.0f, "%.2f")) radio_.setDemod(cfg);
+    if (ImGui::Checkbox("Master mute", &cfg.mute)) radio_.setDemod(cfg);
+    ImGui::Text("Recordings  %s", radio_.recordingsPath().string().c_str());
+
+    ImGui::Separator();
+    ImGui::TextUnformatted("Diagnostic log");
+    ImGui::BeginChild("diag", ImVec2(0, 0), true);
+    if (diagnosticLog_.empty()) {
+        ImGui::TextUnformatted(radio_.hardwareConnected() ? "NESDR connected" : "NESDR disconnected");
+    }
+    for (const auto& line : diagnosticLog_) ImGui::TextUnformatted(line.c_str());
+    ImGui::EndChild();
+}
+
+}  // namespace nesdr

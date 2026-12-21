@@ -86,28 +86,28 @@ void MainWindow::activateQuickEntry(const QuickEntry& entry) {
     pendingQuick_ = entry;
     quickTunePending_ = true;
     if (quickKindIsDab(entry.kind)) {
-        if (sidebarTab_ != 2) setMainTab(2);
+        if (workspace_ != Workspace::Dab) setWorkspace(Workspace::Dab);
         else if (sdrDriverHeld()) requestSdrDriver();
         applyPendingQuickTune();
         return;
     }
     if (entry.kind == QuickKind::Dvbt) {
-        const bool alreadyDvbt = sidebarTab_ == 4 && tvMode_ == 0;
+        const bool alreadyDvbt = workspace_ == Workspace::Tv && tvMode_ == 0;
         tvMode_ = 0;
         if (!alreadyDvbt) {
-            if (sidebarTab_ == 4) enterDvbtMode();
-            else setMainTab(4);
+            if (workspace_ == Workspace::Tv) enterDvbtMode();
+            else setWorkspace(Workspace::Tv);
         } else if (!drivers_.frontendPresent()) {
             requestDvbDriver();
         }
         applyPendingQuickTune();
         return;
     }
-    const bool alreadyAnalog = sidebarTab_ == 4 && tvMode_ == 1;
+    const bool alreadyAnalog = workspace_ == Workspace::Tv && tvMode_ == 1;
     tvMode_ = 1;
     if (!alreadyAnalog) {
-        if (sidebarTab_ == 4) enterAnalogMode();
-        else setMainTab(4);
+        if (workspace_ == Workspace::Tv) enterAnalogMode();
+        else setWorkspace(Workspace::Tv);
     }
     applyPendingQuickTune();
 }

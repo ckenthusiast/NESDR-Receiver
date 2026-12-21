@@ -65,12 +65,12 @@ void MainWindow::refreshCivilianFilter() {
 
 void MainWindow::tuneCivilian(const CivilianStation& station) {
     if (station.band == "DAB") {
-        setMainTab(2);
+        setWorkspace(Workspace::Dab);
         if (!station.dabBlock.empty()) dab_.tuneBlock(station.dabBlock);
         if (!station.station.empty()) dab_.playService(station.station);
         return;
     }
-    if (sidebarTab_ == 2) setMainTab(0);
+    if (workspace_ == Workspace::Dab) setWorkspace(Workspace::Fm);
     const double hz = static_cast<double>(station.freqKhz) * 1000.0;
     auto cfg = radio_.demod();
     if (station.band == "FM") {

@@ -28,6 +28,12 @@ const std::vector<BandPlan>& allBandPlans() {
     static const std::vector<BandPlan> kBands = {
         makeBand("eu-fm", "FM Broadcast", Region::UkEu, 87.5e6, 108.0e6, 100e3, DemodMode::WFM, 150000.0f,
                  50.0f, DirectSampling::Disabled, true, 87.5e6),
+        makeBand("eu-lw", "Long Wave", Region::All, 148.0e3, 283.0e3, 9e3, DemodMode::AM, 6000.0f, 50.0f,
+                 DirectSampling::QBranch),
+        makeBand("eu-mw", "Medium Wave", Region::UkEu, 531.0e3, 1602.0e3, 9e3, DemodMode::AM, 9000.0f, 50.0f,
+                 DirectSampling::QBranch),
+        makeBand("eu-sw", "Shortwave", Region::UkEu, 2.3e6, 26.1e6, 5e3, DemodMode::AM, 10000.0f, 50.0f,
+                 DirectSampling::QBranch),
         makeBand("eu-pmr", "PMR446", Region::UkEu, 446.00625e6, 446.19375e6, 12.5e3, DemodMode::NFM, 12500.0f,
                  50.0f, DirectSampling::Disabled),
         makeBand("eu-cb", "UK CB", Region::UkEu, 27.60125e6, 27.99125e6, 10e3, DemodMode::NFM, 10000.0f, 50.0f,
@@ -45,6 +51,10 @@ const std::vector<BandPlan>& allBandPlans() {
 
         makeBand("us-fm", "FM Broadcast", Region::UsNa, 87.9e6, 107.9e6, 200e3, DemodMode::WFM, 150000.0f,
                  75.0f, DirectSampling::Disabled, true, 87.9e6),
+        makeBand("us-mw", "Medium Wave", Region::UsNa, 530.0e3, 1700.0e3, 10e3, DemodMode::AM, 10000.0f, 75.0f,
+                 DirectSampling::QBranch),
+        makeBand("us-sw", "Shortwave", Region::UsNa, 2.3e6, 26.1e6, 5e3, DemodMode::AM, 10000.0f, 75.0f,
+                 DirectSampling::QBranch),
         makeBand("us-frs", "FRS / GMRS", Region::UsNa, 462.5625e6, 467.7125e6, 12.5e3, DemodMode::NFM, 12500.0f,
                  75.0f, DirectSampling::Disabled),
         makeBand("us-noaa", "NOAA Weather", Region::UsNa, 162.400e6, 162.550e6, 25e3, DemodMode::NFM, 12500.0f,

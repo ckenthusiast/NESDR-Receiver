@@ -84,6 +84,7 @@ public:
 
     DabStatus status() const;
     std::vector<DabScanHit> scanHits() const;
+    bool loadSavedScan();
 
     // 48 kHz mono float, already resampled from 48/32/24 kHz programme audio.
     size_t pullAudio(float* out, size_t n);

@@ -30,6 +30,13 @@ bool loadSession(const std::filesystem::path& path, SessionSettings& out) {
         out.region = regionFromName(j.value("region", std::string(regionName(out.region))));
         out.bandId = j.value("band_id", out.bandId);
         out.sidebarTab = j.value("sidebar_tab", out.sidebarTab);
+        if (j.contains("workspace") && j["workspace"].is_string()) {
+            out.workspace = workspaceFromId(j.value("workspace", std::string("FM")));
+        } else {
+            out.workspace = workspaceFromLegacyTab(out.sidebarTab);
+        }
+        out.dabService = j.value("dab_service", out.dabService);
+        out.tvChannel = j.value("tv_channel", out.tvChannel);
         out.drawerOpen = j.value("drawer_open", out.drawerOpen);
         out.drawerTab = j.value("drawer_tab", out.drawerTab);
         out.drawerHeight = j.value("drawer_height", out.drawerHeight);
@@ -70,6 +77,9 @@ bool saveSession(const std::filesystem::path& path, const SessionSettings& s) {
     j["region"] = regionName(s.region);
     j["band_id"] = s.bandId;
     j["sidebar_tab"] = s.sidebarTab;
+    j["workspace"] = workspaceId(s.workspace);
+    j["dab_service"] = s.dabService;
+    j["tv_channel"] = s.tvChannel;
     j["drawer_open"] = s.drawerOpen;
     j["drawer_tab"] = s.drawerTab;
     j["drawer_height"] = s.drawerHeight;

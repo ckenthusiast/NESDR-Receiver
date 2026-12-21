@@ -104,7 +104,7 @@ void MainWindow::loadFonts() {
     fontUi_ = io.Fonts->AddFontFromFileTTF(ui.c_str(), 16.0f);
     fontUiBold_ = io.Fonts->AddFontFromFileTTF(bold.c_str(), 16.0f);
     fontMono_ = io.Fonts->AddFontFromFileTTF(mono.c_str(), 15.0f);
-    fontVfo_ = io.Fonts->AddFontFromFileTTF(monoMed.c_str(), 34.0f);
+    fontVfo_ = io.Fonts->AddFontFromFileTTF(monoMed.c_str(), 42.0f);
     if (!fontUi_) io.Fonts->AddFontDefault();
 }
 
@@ -121,7 +121,8 @@ bool MainWindow::init() {
     loadSession(sessionConfigPath(), session_);
     if (session_.recordingsPath.empty()) session_.recordingsPath = defaultRecordingsDir();
     ensureDir(session_.recordingsPath);
-    sidebarTab_ = session_.sidebarTab;
+    workspace_ = session_.workspace;
+    sidebarTab_ = static_cast<int>(workspace_);
     sidebarPicked_ = false;
     drawerOpen_ = session_.drawerOpen;
     drawerTab_ = session_.drawerTab;
@@ -173,7 +174,7 @@ bool MainWindow::init() {
     explorerNotesLoaded_ = true;
     syncExplorerCatalog();
     drivers_.refresh();
-    const bool startInDvbt = sidebarTab_ == 4 && tvMode_ == 0;
+    const bool startInDvbt = workspace_ == Workspace::Tv && tvMode_ == 0;
     if (startInDvbt) {
         radio_.setHotplugPaused(true);
         radio_.releaseHardware();
@@ -217,6 +218,7 @@ bool MainWindow::init() {
         drawerTab_ = 0;
         drawerHeight_ = 400.0f;
         sidebarWidth_ = 400.0f;
+        workspace_ = Workspace::Fm;
         sidebarTab_ = 0;
         radio_.startDemoAutomation();
         demoStage_ = 1;
@@ -226,7 +228,8 @@ bool MainWindow::init() {
         drawerTab_ = 0;
         drawerHeight_ = 246.0f;
         sidebarWidth_ = 470.0f;
-        sidebarTab_ = 0;
+        workspace_ = Workspace::RfScanner;
+        sidebarTab_ = static_cast<int>(workspace_);
         dbLabelsOn_ = true;
         explainerExpanded_ = false;
         if (const BandPlan* band = findBandPlan("eu-2m")) radio_.applyBand(*band);
@@ -237,7 +240,8 @@ bool MainWindow::init() {
         demoStarted_ = glfwGetTime();
     }
     if (demoV5_) {
-        sidebarTab_ = 2;
+        workspace_ = Workspace::Dab;
+        sidebarTab_ = static_cast<int>(workspace_);
         sidebarPicked_ = true;
         drawerOpen_ = false;
         enterDabTab();
@@ -247,7 +251,8 @@ bool MainWindow::init() {
         demoStarted_ = glfwGetTime();
     }
     if (demoV6_) {
-        sidebarTab_ = 4;
+        workspace_ = Workspace::Tv;
+        sidebarTab_ = static_cast<int>(workspace_);
         sidebarPicked_ = true;
         drawerOpen_ = false;
         tvMode_ = 0;
@@ -255,11 +260,17 @@ bool MainWindow::init() {
         dvbt_.startScan(false);
         demoStage_ = 1;
         demoStarted_ = glfwGetTime();
-    } else if (sidebarTab_ == 2) {
+    } else if (workspace_ == Workspace::Dab) {
         enterDabTab();
-    } else if (sidebarTab_ == 4) {
+        dab_.loadSavedScan();
+        if (!session_.dabService.empty()) dab_.playService(session_.dabService);
+    } else if (workspace_ == Workspace::Tv) {
         enterTvTab();
+        if (!session_.tvChannel.empty()) dvbt_.play(session_.tvChannel);
+    } else if (!workspaceIsPassive(workspace_)) {
+        applyWorkspaceTuning(workspace_);
     }
+    amStepKhz_ = radio_.region() == Region::UsNa ? 10 : 9;
     view_.dbMin = radio_.spectrumConfig().dbMin;
     view_.dbMax = radio_.spectrumConfig().dbMax;
     view_.peakHold = radio_.spectrumConfig().peakHold;
@@ -286,7 +297,10 @@ void MainWindow::run() {
 
 void MainWindow::persist() {
     session_ = radio_.captureSettings();
-    session_.sidebarTab = sidebarTab_;
+    session_.sidebarTab = static_cast<int>(workspace_);
+    session_.workspace = workspace_;
+    session_.dabService = dab_.status().serviceLabel;
+    session_.tvChannel = dvbt_.status().playingName;
     session_.drawerOpen = drawerOpen_;
     session_.drawerTab = drawerTab_;
     session_.drawerHeight = drawerHeight_;
@@ -364,7 +378,7 @@ void MainWindow::finishSdrSwitch() {
         dab_.leave();
         dab_.enter();
     }
-    if (sidebarTab_ == 4 && tvMode_ == 1 && radio_.hardwareConnected()) {
+    if (workspace_ == Workspace::Tv && tvMode_ == 1 && radio_.hardwareConnected()) {
         analog_.leave();
         analog_.enter();
     }
@@ -394,7 +408,11 @@ void MainWindow::requestDvbDriver() {
     dvbtSwitchPending_ = true;
 }
 
-bool MainWindow::watchingDvbt() const { return sidebarTab_ == 4 && tvMode_ == 0; }
+bool MainWindow::watchingDvbt() const {
+    if (tvMode_ != 0) return false;
+    if (workspace_ == Workspace::Tv) return true;
+    return tvSession_ && workspaceIsPassive(workspace_);
+}
 
 bool MainWindow::sdrDriverHeld() const {
     if (watchingDvbt()) return drivers_.frontendPresent() || drivers_.dvbtMode();
@@ -402,7 +420,10 @@ bool MainWindow::sdrDriverHeld() const {
 }
 
 void MainWindow::drawDriverNotice() {
-    if (sidebarTab_ != 0 && sidebarTab_ != 2 && sidebarTab_ != 5) return;
+    if (workspace_ != Workspace::Fm && workspace_ != Workspace::Am && workspace_ != Workspace::Sw &&
+        workspace_ != Workspace::Dab && workspace_ != Workspace::RfScanner) {
+        return;
+    }
     if (!sdrDriverHeld() && !drivers_.switching()) return;
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));
     ImGui::TextWrapped("%s", drivers_.switching() ? "Switching the NESDR to SDR…"
@@ -496,53 +517,11 @@ void MainWindow::frame() {
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus);
 
     if (fontUi_) ImGui::PushFont(fontUi_);
-    drawCockpit();
-    drawTopTabs();
-    drawScanBar();
-
-    const bool dedicated = sidebarTab_ == 2 || sidebarTab_ == 3 || sidebarTab_ == 4 || sidebarTab_ == 5;
-    const bool showSdrReturn = !watchingDvbt() && (sdrDriverHeld() || drivers_.switching());
-    const float statusH = showSdrReturn ? 56.0f : 30.0f;
-    const float drawerH = (!dedicated && drawerOpen_) ? drawerHeight_ : 0.0f;
+    drawRibbon();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float bodyH = std::max(180.0f, avail.y - statusH - drawerH - ((!dedicated && drawerOpen_) ? 8.0f : 0.0f));
-    sidebarWidth_ = std::clamp(sidebarWidth_, 300.0f, 560.0f);
-
-    const float quickW = 280.0f;
-    if (sidebarTab_ == 5) {
-        ImGui::BeginChild("rf_explorer", ImVec2(avail.x, bodyH), true);
-        drawExplorerTab();
-        ImGui::EndChild();
-    } else if (dedicated) {
-        ImGui::BeginChild("dedicated", ImVec2(std::max(320.0f, avail.x - quickW - 8.0f), bodyH), true);
-        if (sidebarTab_ == 2) drawDabTab();
-        else if (sidebarTab_ == 3) drawCivilianTab();
-        else drawTvTab();
-        ImGui::EndChild();
-        ImGui::SameLine();
-        ImGui::BeginChild("quicklist", ImVec2(quickW, bodyH), true);
-        drawQuickList();
-        ImGui::EndChild();
-    } else {
-        ImGui::BeginChild("spectrum", ImVec2(avail.x - sidebarWidth_ - 8.0f, bodyH), true);
-        drawSpectrum();
-        ImGui::EndChild();
-        ImGui::SameLine();
-        ImGui::BeginChild("sidebar", ImVec2(sidebarWidth_, bodyH), true);
-        drawSidebar();
-        ImGui::EndChild();
-    }
-
-    if (!dedicated && drawerOpen_) {
-        ImGui::InvisibleButton("drawer_split", ImVec2(avail.x, 6.0f));
-        if (ImGui::IsItemActive()) {
-            drawerHeight_ = std::clamp(drawerHeight_ - ImGui::GetIO().MouseDelta.y, 120.0f, 420.0f);
-        }
-        ImGui::BeginChild("drawer", ImVec2(avail.x, drawerHeight_), true);
-        drawDrawer();
-        ImGui::EndChild();
-    }
-    drawStatus();
+    ImGui::BeginChild("workspace", ImVec2(avail.x, std::max(180.0f, avail.y)), false);
+    drawWorkspace();
+    ImGui::EndChild();
     if (fontUi_) ImGui::PopFont();
     ImGui::End();
     ImGui::PopStyleVar();
@@ -752,29 +731,51 @@ void MainWindow::drawSpectrum() {
     }
 }
 
-void MainWindow::drawTopTabs() {
-    const char* labels[] = {"Basic", "Advanced", "DAB / DAB+", "Civilian Radio", "TV", "RF Explorer"};
-    for (int i = 0; i < 6; ++i) {
-        if (i) ImGui::SameLine();
-        const bool on = sidebarTab_ == i;
-        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.48f, 0.66f, 1));
-        if (ImGui::Button(labels[i])) setMainTab(i);
-        if (on) ImGui::PopStyleColor();
-    }
+void MainWindow::setMainTab(int tab) {
+    if (tab >= 0 && tab < kWorkspaceCount) setWorkspace(static_cast<Workspace>(tab));
 }
 
-void MainWindow::setMainTab(int tab) {
-    if (tab == sidebarTab_) return;
-    if (sidebarTab_ == 2 && tab != 2) leaveDabTab();
-    if (sidebarTab_ == 4 && tab != 4) leaveTvTab();
-    sidebarTab_ = tab;
-    sidebarPicked_ = true;
-    if (tab == 2) enterDabTab();
-    if (tab == 4) enterTvTab();
+void MainWindow::toggleTvFullscreen() {
+    if (!window_) return;
+    tvFullscreen_ = !tvFullscreen_;
+    if (tvFullscreen_) {
+        GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+        const GLFWvidmode* mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
+        if (monitor && mode) {
+            glfwSetWindowMonitor(window_, monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
+            return;
+        }
+        tvFullscreen_ = false;
+    }
+    glfwSetWindowMonitor(window_, nullptr, 80, 60, session_.windowW > 800 ? session_.windowW : 1440,
+                         session_.windowH > 600 ? session_.windowH : 900, 0);
+}
+
+void MainWindow::toggleStationFavourite(const std::string& name, double hz, DemodMode mode, float bandwidthHz,
+                                        const std::string& group) {
+    for (const auto& bookmark : radio_.bookmarks().all()) {
+        if (std::fabs(bookmark.frequencyHz - hz) < 1500.0 && bookmark.favourite) {
+            Bookmark updated = bookmark;
+            updated.favourite = false;
+            radio_.bookmarks().update(updated);
+            radio_.bookmarks().save(bookmarksPath());
+            return;
+        }
+    }
+    Bookmark bookmark;
+    bookmark.name = name;
+    bookmark.frequencyHz = hz;
+    bookmark.mode = mode;
+    bookmark.bandwidthHz = bandwidthHz;
+    bookmark.favourite = true;
+    bookmark.group = group;
+    radio_.bookmarks().add(bookmark);
+    radio_.bookmarks().save(bookmarksPath());
 }
 
 void MainWindow::enterDabTab() {
     if (explorerOwnsDongle()) return;
+    dab_.loadSavedScan();
     if (dabTabEntered_ && dab_.active()) return;
     if (sdrDriverHeld() && !drivers_.switching()) requestSdrDriver();
     else if (!drivers_.switching() && !radio_.hardwareConnected()) radio_.autoConnect();
@@ -1481,7 +1482,7 @@ void MainWindow::tickDemo() {
             demoStage_ = 2;
         }
         if (demoStage_ == 2 && fs::exists("/tmp/nesdr-v5-show-civilian")) {
-            setMainTab(3);
+            setWorkspace(Workspace::Fm);
             civCountry_ = "All";
             civBand_ = "All";
             civQuery_[0] = 0;
@@ -1787,8 +1788,11 @@ void MainWindow::drawFreqBrowser() {
             ImGui::TableNextColumn();
             ImGui::PushID(i);
             if (ImGui::SmallButton("Tune")) {
+                const double hz = e.range ? 0.5 * (e.startHz + e.endHz) : e.frequencyHz;
+                const DemodMode mode = e.recommendedMode.empty() ? radio_.demod().mode
+                                                                : demodModeFromName(e.recommendedMode);
+                listenToFrequency(hz, mode, e.recommendedBandwidthHz);
                 applyRecommended(e);
-                radio_.setVfo(e.range ? 0.5 * (e.startHz + e.endHz) : e.frequencyHz, true);
             }
             ImGui::SameLine();
             if (ImGui::SmallButton("Edit Label")) {

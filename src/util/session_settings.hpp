@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gui/workspace.hpp"
 #include "radio/band_plan.hpp"
 #include "util/types.hpp"
 
@@ -20,7 +21,10 @@ struct SessionSettings {
     float deemphasisUs = 50.0f;
     Region region = Region::UkEu;
     std::string bandId = "eu-fm";
-    int sidebarTab = 0;  // 0 Basic, 1 Advanced
+    int sidebarTab = 0;  // Legacy tab index, kept so older sessions still load.
+    Workspace workspace = Workspace::Fm;
+    std::string dabService;
+    std::string tvChannel;
     bool drawerOpen = true;
     int drawerTab = 1;  // 0 scan, 1 bookmarks, 2 recordings
     float drawerHeight = 220.0f;

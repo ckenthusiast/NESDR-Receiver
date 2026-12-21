@@ -197,7 +197,7 @@ SpectrumInteraction SpectrumView::draw(const SpectrumFrame& frame, double vfoHz,
     dl->AddRectFilled(p0, p1, IM_COL32(8, 10, 14, 255));
     dl->AddRect(p0, p1, IM_COL32(40, 50, 64, 255));
 
-    const int dbTicks = 5;
+    const int dbTicks = plotH < 100.0f ? 2 : 5;
     for (int i = 0; i <= dbTicks; ++i) {
         const float db = state.dbMax - (state.dbMax - state.dbMin) * static_cast<float>(i) / static_cast<float>(dbTicks);
         const float y = plotY0 + plotH * static_cast<float>(i) / static_cast<float>(dbTicks);

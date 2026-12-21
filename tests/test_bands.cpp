@@ -27,6 +27,14 @@ void test_bands() {
     check(pmr && pmr->mode == DemodMode::NFM, "PMR446 band is NFM");
     const BandPlan* hf = findBandPlan("eu-hf");
     check(hf && hf->direct == DirectSampling::QBranch, "HF shortwave uses Q-branch");
+    const BandPlan* mw = findBandPlan("eu-mw");
+    const BandPlan* usMw = findBandPlan("us-mw");
+    const BandPlan* lw = findBandPlan("eu-lw");
+    const BandPlan* sw = findBandPlan("eu-sw");
+    check(mw && mw->stepHz == 9e3 && mw->direct == DirectSampling::QBranch, "UK/EU medium wave uses 9 kHz and Q-branch");
+    check(usMw && usMw->stepHz == 10e3 && usMw->direct == DirectSampling::QBranch, "US medium wave uses 10 kHz and Q-branch");
+    check(lw && lw->direct == DirectSampling::QBranch, "long wave uses Q-branch");
+    check(sw && sw->startHz <= 2.3e6 && sw->endHz >= 26.1e6, "shortwave plan covers the broadcast metre bands");
     const BandPlan* noaa = findBandPlan("us-noaa");
     check(noaa != nullptr, "NOAA band exists for US/NA");
     const BandPlan* frs = findBandPlan("us-frs");

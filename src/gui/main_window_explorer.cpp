@@ -39,8 +39,9 @@ void MainWindow::syncExplorerCatalog() {
 }
 
 void MainWindow::releaseDongleForExplorer() {
-    if (sidebarTab_ == 2) leaveDabTab();
-    if (sidebarTab_ == 4) leaveTvTab();
+    if (dab_.active()) leaveDabTab();
+    if (tvSession_ || workspace_ == Workspace::Tv) leaveTvTab();
+    tvSession_ = false;
     dvbt_.stopPlayback();
     dvbt_.stopScan();
     analog_.leave();
@@ -208,13 +209,13 @@ void MainWindow::drawExplorerInspector() {
         explorer_.database().setNotes(signal.id, explorerNotes_);
         if (signal.known) explorer_.database().markKnown(signal.id, explorerName_, explorerNotes_);
     }
-    if (ImGui::Button(signal.starred ? "Unstar" : "Star")) explorer_.database().star(signal.id, !signal.starred);
+    if (ImGui::Button(signal.starred ? "Unstar" : "Interesting")) explorer_.database().star(signal.id, !signal.starred);
     ImGui::SameLine();
     if (ImGui::Button("Dismiss")) explorer_.database().dismissInteresting(signal.id, true);
-    if (ImGui::Button("Mark Known")) explorer_.database().markKnown(signal.id, explorerName_, explorerNotes_);
+    if (ImGui::Button("Move to Known")) explorer_.database().markKnown(signal.id, explorerName_, explorerNotes_);
     ImGui::SameLine();
-    if (ImGui::Button("Mark Unknown")) explorer_.database().markUnknown(signal.id);
-    if (ImGui::Button("Bookmark")) {
+    if (ImGui::Button("Move to Unknown")) explorer_.database().markUnknown(signal.id);
+    if (ImGui::Button("Add Bookmark")) {
         Bookmark bookmark;
         bookmark.name = explorerName_[0] ? explorerName_ : signal.name;
         bookmark.frequencyHz = signal.peakHz;
@@ -240,17 +241,14 @@ void MainWindow::applyExplorerTune() {
     if (!explorerTunePending_) return;
     if (explorer_.holdsHardware()) return;
     explorerTunePending_ = false;
-    if (sidebarTab_ == 2) leaveDabTab();
-    if (sidebarTab_ == 4) leaveTvTab();
+    if (dab_.active()) leaveDabTab();
+    if (tvSession_ || workspace_ == Workspace::Tv) leaveTvTab();
+    tvSession_ = false;
     radio_.setHotplugPaused(false);
     if (!radio_.hardwareConnected()) radio_.autoConnect();
-    auto cfg = radio_.demod();
-    cfg.mode = demodModeFromName(pendingExplorerTune_.recommendedMode);
-    cfg.bandwidthHz = pendingExplorerTune_.recommendedBandwidthHz;
-    radio_.setDemod(cfg);
-    radio_.setDirectSampling(pendingExplorerTune_.peakHz < 24.0e6 ? DirectSampling::QBranch : DirectSampling::Disabled);
-    radio_.setVfo(pendingExplorerTune_.peakHz, true);
-    setMainTab(0);
+    rfScannerMode_ = 0;
+    listenToFrequency(pendingExplorerTune_.peakHz, demodModeFromName(pendingExplorerTune_.recommendedMode),
+                      pendingExplorerTune_.recommendedBandwidthHz);
 }
 
 void MainWindow::drawExplorerTab() {
@@ -258,8 +256,8 @@ void MainWindow::drawExplorerTab() {
     applyExplorerTune();
 
     const RfExplorerStatus st = explorer_.status();
-    const char* presets[] = {"Full Native (24 – 1766 MHz)", "Full + HF (0.5 – 1766 MHz)", "HF Shortwave (0.5 – 24 MHz)",
-                             "VHF (30 – 300 MHz)", "UHF (300 – 1000 MHz)", "L-Band (1000 – 1766 MHz)",
+    const char* presets[] = {"Full Native (24-1766 MHz)", "Full + HF (0.5-1766 MHz)", "HF Shortwave (0.5-24 MHz)",
+                             "VHF (30-300 MHz)", "UHF (300-1000 MHz)", "L-Band (1000-1766 MHz)",
                              "Custom MHz range"};
     ImGui::SetNextItemWidth(280);
     ImGui::Combo("Range", &explorerPreset_, presets, 7);
@@ -301,7 +299,7 @@ void MainWindow::drawExplorerTab() {
     formatElapsed(st.elapsedSec, elapsed, sizeof(elapsed));
     ImGui::ProgressBar(st.progress, ImVec2(-1, 0));
     const int passNumber = st.running ? st.sweepCount + 1 : st.sweepCount;
-    ImGui::Text("Pass #%d  •  %.3f MHz  •  %s elapsed  •  Known: %d | Unknown: %d | Interesting: %d", passNumber,
+    ImGui::Text("Pass #%d  |  %.3f MHz  |  %s elapsed  |  Known: %d | Unknown: %d | Interesting: %d", passNumber,
                 st.currentHz / 1e6, elapsed, explorer_.database().count(RfListKind::Known),
                 explorer_.database().count(RfListKind::Unknown), explorer_.database().count(RfListKind::Interesting));
     if (!st.message.empty()) ImGui::TextWrapped("%s", st.message.c_str());

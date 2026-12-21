@@ -265,9 +265,9 @@ void RadioEngine::setVfo(double hz, bool retuneCenter) {
 
 void RadioEngine::setCenter(double hz) {
     centerHz_ = hz;
+    spectrum_.setCenter(hz);
     if (auto* s = source(); s && s->isOpen()) {
         s->setCenterFrequency(hz);
-        spectrum_.setCenter(hz);
     }
 }
 

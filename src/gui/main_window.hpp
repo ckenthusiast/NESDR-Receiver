@@ -6,6 +6,7 @@
 #include "dab/dab_engine.hpp"
 #include "explorer/rf_explorer_engine.hpp"
 #include "gui/spectrum_view.hpp"
+#include "gui/workspace.hpp"
 #include "tv/analog_tv.hpp"
 #include "tv/driver_manager.hpp"
 #include "tv/dvbt_engine.hpp"
@@ -40,7 +41,20 @@ private:
     void drawVfo();
     void drawSmeter(float signalDb, bool open);
     void drawSpectrum();
-    void drawTopTabs();
+    void drawRibbon();
+    void drawWorkspace();
+    void drawFmWorkspace();
+    void drawAmWorkspace();
+    void drawSwWorkspace();
+    void drawDabWorkspace();
+    void drawTvWorkspace();
+    void drawRfScannerWorkspace();
+    void drawDatabaseWorkspace();
+    void drawRecordingsWorkspace();
+    void drawStatusWorkspace();
+    void drawBroadcastControls(bool showSeek, bool showScan, const char* scanLabel);
+    void drawStationList(const char* id, const char* bandFilter);
+    void drawSignalBar(float signalDb);
     void drawSidebar();
     void drawBasic();
     void drawAdvanced();
@@ -50,7 +64,15 @@ private:
     void drawExplorerTab();
     void drawExplorerOverview();
     void drawExplorerInspector();
+    void setWorkspace(Workspace workspace);
     void setMainTab(int tab);
+    void applyWorkspaceTuning(Workspace workspace);
+    void listenToFrequency(double hz, DemodMode mode, float bandwidthHz);
+    void toggleTvFullscreen();
+    void toggleStationFavourite(const std::string& name, double hz, DemodMode mode, float bandwidthHz,
+                                const std::string& group);
+    void noteDiagnostic(const std::string& line);
+    bool ribbonButton(const char* label, Workspace workspace, int dotKind);
     void enterDabTab();
     void leaveDabTab();
     void enterTvTab();
@@ -117,7 +139,25 @@ private:
     ImFont* fontMono_ = nullptr;
     ImFont* fontVfo_ = nullptr;
 
-    int sidebarTab_ = 0;  // 0 Basic, 1 Advanced, 2 DAB / DAB+, 3 Civilian Radio, 4 TV, 5 RF Explorer
+    Workspace workspace_ = Workspace::Fm;
+    int sidebarTab_ = 0;  // Kept in sync with workspace_ for older call sites.
+    int rfScannerMode_ = 0;  // 0 live VFO, 1 overnight sweep
+    int databaseTab_ = 0;
+    int amBand_ = 0;  // 0 MW, 1 LW
+    int amStepKhz_ = 9;
+    int swStepHz_ = 1000;
+    bool tvFullscreen_ = false;
+    bool swWaterfall_ = false;
+    bool tvTheater_ = false;
+    bool tvSession_ = false;
+    char stationQuery_[64] = {};
+    char dabQuery_[64] = {};
+    char dabEnsemble_[48] = {};
+    char tvQuery_[64] = {};
+    char recordingQuery_[64] = {};
+    std::string selectedRecording_;
+    std::vector<std::string> diagnosticLog_;
+    double swHz_ = 9.650e6;
     bool sidebarPicked_ = false;
     bool drawerOpen_ = true;
     int drawerTab_ = 1;

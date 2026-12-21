@@ -200,7 +200,6 @@ bool DabEngine::enter() {
         status_.active = true;
         status_.block = block_;
         status_.frequencyHz = static_cast<int>(hz);
-        hits_.clear();
     }
     audio_.clear();
     active_ = true;
@@ -355,7 +354,10 @@ void DabEngine::startScan() {
     scanning_ = true;
     scanIndex_ = 0;
     scanWaitUntil_ = 0.0;
-    hits_.clear();
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        hits_.clear();
+    }
     std::lock_guard<std::mutex> lock(mu_);
     status_.scanning = true;
     status_.scanProgress = 0.0f;
@@ -500,6 +502,42 @@ size_t DabEngine::pullAudio(float* out, size_t n) {
     }
     for (size_t i = 0; i < n; ++i) out[i] = mute ? 0.0f : out[i] * volume;
     return got;
+}
+
+bool DabEngine::loadSavedScan() {
+    const auto path = configDir() / "dab_scan.json";
+    std::ifstream in(path);
+    if (!in) return false;
+    try {
+        nlohmann::json j;
+        in >> j;
+        if (!j.is_array()) return false;
+        std::vector<DabScanHit> loaded;
+        for (const auto& item : j) {
+            DabScanHit hit;
+            hit.block = item.value("block", std::string());
+            hit.frequencyHz = item.value("frequency_hz", 0);
+            hit.ensemble = item.value("ensemble", std::string());
+            hit.eid = item.value("eid", std::string());
+            if (item.contains("services") && item["services"].is_array()) {
+                for (const auto& svc : item["services"]) {
+                    DabServiceInfo info;
+                    info.label = svc.value("label", std::string());
+                    info.codec = svc.value("codec", std::string());
+                    info.bitrateKbps = svc.value("bitrate", 0);
+                    info.subchannelId = svc.value("subchannel", -1);
+                    info.serviceId = svc.value("sid", 0u);
+                    if (!info.label.empty()) hit.services.push_back(std::move(info));
+                }
+            }
+            if (!hit.block.empty()) loaded.push_back(std::move(hit));
+        }
+        std::lock_guard<std::mutex> lock(mu_);
+        if (hits_.empty()) hits_ = std::move(loaded);
+        return !hits_.empty();
+    } catch (...) {
+        return false;
+    }
 }
 
 void DabEngine::saveScan() const {

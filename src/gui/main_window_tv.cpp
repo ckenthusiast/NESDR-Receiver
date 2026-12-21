@@ -10,12 +10,25 @@
 namespace nesdr {
 
 size_t MainWindow::pullOutputAudio(float* out, size_t n) {
-    if (sidebarTab_ == 4 && tvMode_ == 0 && dvbt_.status().playing) return dvbt_.pullAudio(out, n);
-    if (sidebarTab_ == 4 && tvMode_ == 1 && analog_.controls().sound != TvSoundCarrier::Off) {
-        return analog_.pullAudio(out, n);
+    if (radio_.audioPlayer().playing()) return radio_.pullAudio(out, n);
+    size_t got = 0;
+    bool external = false;
+    if (tvMode_ == 0 && dvbt_.status().playing) {
+        got = dvbt_.pullAudio(out, n);
+        external = true;
+    } else if (tvMode_ == 1 && analog_.active() && analog_.controls().sound != TvSoundCarrier::Off) {
+        got = analog_.pullAudio(out, n);
+        external = true;
+    } else if (dab_.active()) {
+        got = dab_.pullAudio(out, n);
+        external = true;
+    } else {
+        got = radio_.pullAudio(out, n);
     }
-    if (dab_.active()) return dab_.pullAudio(out, n);
-    return radio_.pullAudio(out, n);
+    if (external && got > 0 && radio_.audioRecorder().recording()) {
+        radio_.audioRecorder().push(out, got, true);
+    }
+    return got;
 }
 
 void MainWindow::uploadTvTexture(const std::vector<uint8_t>& rgb, int width, int height, unsigned& texture, int& texW,
@@ -39,6 +52,7 @@ void MainWindow::uploadTvTexture(const std::vector<uint8_t>& rgb, int width, int
 
 void MainWindow::enterTvTab() {
     if (explorerOwnsDongle()) return;
+    tvSession_ = true;
     if (tvMode_ == 0) enterDvbtMode();
     else enterAnalogMode();
 }
@@ -46,6 +60,7 @@ void MainWindow::enterTvTab() {
 void MainWindow::leaveTvTab() {
     leaveDvbtMode();
     analog_.leave();
+    tvSession_ = false;
 }
 
 void MainWindow::enterDvbtMode() {
@@ -86,7 +101,7 @@ void MainWindow::tickTv() {
         applyPendingQuickTune();
     }
     finishSdrSwitch();
-    if (sidebarTab_ != 4) return;
+    if (workspace_ != Workspace::Tv && !tvSession_) return;
     if (tvMode_ == 1 && analog_.active() && radio_.hardwareConnected() && !radio_.tvCaptureActive() &&
         !sdrDriverHeld()) {
         analog_.leave();
