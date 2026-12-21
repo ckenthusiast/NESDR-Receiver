@@ -269,7 +269,7 @@ bool MainWindow::init() {
         if (!session_.dabService.empty()) dab_.requestService(dab_.status().block, 0, session_.dabService);
     } else if (workspace_ == Workspace::Tv) {
         enterTvTab();
-        if (!session_.tvChannel.empty()) dvbt_.play(session_.tvChannel);
+        if (!session_.tvChannel.empty()) requestTvChannel(session_.tvChannel);
     } else if (!workspaceIsPassive(workspace_)) {
         applyWorkspaceTuning(workspace_);
     }
@@ -304,6 +304,7 @@ void MainWindow::persist() {
     session_.workspace = workspace_;
     session_.dabService = dab_.status().serviceLabel;
     session_.tvChannel = dvbt_.status().playingName;
+    if (session_.tvChannel.empty()) session_.tvChannel = pendingTvChannel_.pending;
     session_.drawerOpen = drawerOpen_;
     session_.drawerTab = drawerTab_;
     session_.drawerHeight = drawerHeight_;
@@ -378,7 +379,7 @@ void MainWindow::finishSdrSwitch() {
     if (!watchingDvbt() && !explorerOwnsDongle()) radio_.autoConnect();
     sourceIndex_ = radio_.sourceKind() == SourceKind::IqFile ? 1 : 0;
     if (dab_.active() && radio_.hardwareConnected()) {
-        dab_.leave();
+        dab_.leave(false);
         dab_.enter();
     }
     if (workspace_ == Workspace::Tv && tvMode_ == 1 && radio_.hardwareConnected()) {
@@ -474,13 +475,13 @@ void MainWindow::tick() {
     if (action == RadioEngine::HotplugAction::Connected) {
         sourceIndex_ = 0;
         if (dab_.active()) {
-            dab_.leave();
+            dab_.leave(false);
             dab_.enter();
         }
     } else if (action == RadioEngine::HotplugAction::Disconnected) {
         sourceIndex_ = 0;
         if (dab_.active()) {
-            dab_.leave();
+            dab_.leave(false);
             dab_.enter();
         }
     }

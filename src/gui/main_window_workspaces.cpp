@@ -177,7 +177,7 @@ void MainWindow::setWorkspace(Workspace next) {
     }
     if (next == Workspace::Tv) {
         enterTvTab();
-        if (!session_.tvChannel.empty() && dvbt_.status().playingName.empty()) dvbt_.play(session_.tvChannel);
+        if (!session_.tvChannel.empty() && dvbt_.status().playingName.empty()) requestTvChannel(session_.tvChannel);
         return;
     }
     if (watchingDvbt() || drivers_.frontendPresent() || drivers_.dvbHoldsDongle()) requestSdrDriver();
@@ -773,7 +773,8 @@ void MainWindow::drawTvWorkspace() {
                 char row[160];
                 std::snprintf(row, sizeof(row), "%d  %s\n%.3f MHz", svc.lcn, svc.name.c_str(), svc.frequencyHz / 1e6);
                 if (ImGui::Selectable(row, svc.name == dvbt_.status().playingName, 0, ImVec2(0, 36))) {
-                    dvbt_.play(svc.name);
+                    pendingTvChannel_.clear();
+                    requestTvChannel(svc.name);
                     session_.tvChannel = svc.name;
                 }
                 ImGui::PopID();

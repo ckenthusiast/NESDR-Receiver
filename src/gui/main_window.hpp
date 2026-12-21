@@ -11,6 +11,7 @@
 #include "tv/driver_manager.hpp"
 #include "tv/dvbt_engine.hpp"
 #include "tv/quick_list.hpp"
+#include "tv/tv_play_retry.hpp"
 #include "util/session_settings.hpp"
 
 #include <string>
@@ -81,6 +82,8 @@ private:
     void leaveDvbtMode();
     void enterAnalogMode();
     void tickTv();
+    void requestTvChannel(const std::string& channel);
+    void retryPendingTvChannel();
     void finishSdrSwitch();
     void requestSdrDriver();
     void requestDvbDriver();
@@ -231,6 +234,7 @@ private:
     int tvMode_ = 0;  // 0 DVB-T, 1 Analogue TV
     bool tvTabEntered_ = false;
     bool dvbtSwitchPending_ = false;
+    TvPlayRetry pendingTvChannel_;
     bool sdrSwitchPending_ = false;
     int quickFilter_ = 0;  // 0 all, 1 DAB, 2 TV
     bool quickTunePending_ = false;

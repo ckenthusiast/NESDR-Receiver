@@ -5,6 +5,8 @@
 #include "dab/dab_engine.hpp"
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -81,5 +83,81 @@ void test_dab() {
     pending.tick();
     check(!pending.servicePending(), "DAB tick plays the pending service once the ensemble arrives");
     check(pending.lastPlayRequestId() == 0xc221, "pending DAB auto-play uses the arrived service ID");
+    check(pending.status().serviceLabel == "BBC Radio 2", "pending DAB auto-play publishes the station label");
+    check(pending.status().message == "Playing BBC Radio 2", "pending DAB auto-play clears the tuning message");
     pending.leave();
+
+    DabEngine labels;
+    labels.attach(&radio);
+    check(labels.enter(), "DAB label-fallback engine opens without a dongle");
+    labels.tuneBlock("12B");
+    labels.requestService("12B", 0xc224, "BBC Radio 4");
+    check(labels.servicePending(), "DAB request waits when the ensemble has not arrived");
+    DabServiceInfo unlabeled;
+    unlabeled.serviceId = 0xc224;
+    unlabeled.label = "";
+    labels.setServicesForTest({unlabeled});
+    labels.tick();
+    check(!labels.servicePending(), "DAB plays as soon as the service ID arrives");
+    check(labels.lastPlayRequestId() == 0xc224, "early DAB play uses the arrived service ID");
+    check(labels.status().serviceLabel == "BBC Radio 4", "empty live DAB label falls back to the requested station name");
+    check(labels.status().message == "Playing BBC Radio 4", "DAB playback replaces the tuning message");
+    check(labels.status().message.find("Tuning") == std::string::npos, "DAB playback message is not left on Tuning");
+    DabServiceInfo named = unlabeled;
+    named.label = "BBC Radio 4";
+    labels.setServicesForTest({named});
+    labels.tick();
+    check(labels.status().serviceLabel == "BBC Radio 4", "FIG label updates the playing DAB station name");
+    check(labels.status().message == "Playing BBC Radio 4", "FIG label keeps the playing status message");
+
+    labels.requestService("11D", 0xc221, "BBC Radio 2");
+    check(labels.servicePending(), "a later DAB request stays pending across a restart");
+    labels.leave(false);
+    check(labels.servicePending(), "leave(false) preserves the pending DAB station");
+    check(labels.pendingBlock() == "11D" && labels.pendingLabel() == "BBC Radio 2",
+          "leave(false) keeps the pending block and label");
+    check(labels.enter(), "DAB re-enters after a pending-preserving leave");
+    check(labels.servicePending(), "re-enter keeps the pending DAB station");
+    check(labels.status().block == "11D", "re-enter retunes to the pending DAB block");
+    labels.leave();
+    check(!labels.servicePending(), "leave() clears the pending DAB station");
+
+    const auto dir = std::filesystem::temp_directory_path() / "nesdr-dab-scan-test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto scanPath = dir / "dab_scan.json";
+    {
+        std::ofstream out(scanPath);
+        out << "[\n"
+               "  {\"block\":\"12A\",\"ensemble\":\"Old\",\"services\":[{\"label\":\"One\",\"sid\":1}]},\n"
+               "  {\"block\":\"12B\",\"ensemble\":\"BBC\",\"services\":[{\"label\":\"BBC Radio 2\",\"sid\":2},"
+               "{\"label\":\"BBC Radio 4\",\"sid\":4}]},\n"
+               "  {\"block\":\"12A\",\"ensemble\":\"Newer\",\"services\":[{\"label\":\"One\",\"sid\":1},"
+               "{\"label\":\"Two\",\"sid\":2}]},\n"
+               "  {\"block\":\"12B\",\"ensemble\":\"BBC again\",\"services\":[{\"label\":\"BBC Radio 2\",\"sid\":2}]},\n"
+               "  {\"block\":\"12A\",\"ensemble\":\"Latest tie\",\"services\":[{\"label\":\"One\",\"sid\":1},"
+               "{\"label\":\"Two\",\"sid\":2}]}\n"
+               "]\n";
+    }
+    DabEngine scan;
+    scan.setScanPath(scanPath);
+    check(scan.loadSavedScan(), "saved DAB scan loads");
+    const auto hits = scan.scanHits();
+    check(hits.size() == 2, "loadSavedScan keeps one row per DAB block");
+    bool saw12A = false;
+    bool saw12B = false;
+    for (const auto& hit : hits) {
+        if (hit.block == "12A") {
+            saw12A = true;
+            check(hit.services.size() == 2, "duplicate 12A keeps the entry with the most services");
+            check(hit.ensemble == "Latest tie", "tied 12A duplicates keep the latest entry");
+        }
+        if (hit.block == "12B") {
+            saw12B = true;
+            check(hit.services.size() == 2 && hit.ensemble == "BBC",
+                  "duplicate 12B keeps the entry with the most services");
+        }
+    }
+    check(saw12A && saw12B, "deduplicated DAB scan still lists each block");
+    std::filesystem::remove_all(dir);
 }

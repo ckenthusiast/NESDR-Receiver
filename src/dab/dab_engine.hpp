@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -73,11 +74,11 @@ public:
     void attach(RadioEngine* radio) { radio_ = radio; }
 
     bool enter();
-    void leave();
+    void leave(bool clearPending = true);
     bool active() const { return active_.load(); }
     void tuneBlock(const std::string& block);
     void playService(const std::string& label);
-    void playServiceId(uint32_t sid);
+    void playServiceId(uint32_t sid, const std::string& fallbackLabel = {});
     // Plays immediately when this block is already tuned and the service is listed.
     // Otherwise queues the service and starts it from tick() once the ensemble arrives.
     void requestService(const std::string& block, uint32_t serviceId, const std::string& label);
@@ -94,6 +95,7 @@ public:
     DabStatus status() const;
     std::vector<DabScanHit> scanHits() const;
     bool loadSavedScan();
+    void setScanPath(std::filesystem::path path);
 
     // 48 kHz mono float, already resampled from 48/32/24 kHz programme audio.
     size_t pullAudio(float* out, size_t n);
@@ -131,6 +133,9 @@ private:
     uint32_t pendingServiceId_ = 0;
     std::string pendingLabel_;
     uint32_t lastPlayRequestId_ = 0;
+    uint32_t playingServiceId_ = 0;
+    std::string playingFallbackLabel_;
+    std::filesystem::path scanPath_;
     std::vector<DabScanHit> hits_;
     RingBuffer<float> audio_{48000};
 };

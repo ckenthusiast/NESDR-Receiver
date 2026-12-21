@@ -37,6 +37,19 @@ void test_hardware() {
     }
 
     radio.stop();
+    check(!radio.running(), "receiver can be stopped before autoConnect");
+    const bool connectedFromStop = radio.autoConnect();
+    if (radio.devices().rtlDeviceCount() <= 0) {
+        check(!connectedFromStop, "autoConnect while stopped stays disconnected without a dongle");
+        check(!radio.running(), "autoConnect while stopped does not start capture without a dongle");
+        check(!radio.hardwareConnected(), "autoConnect while stopped leaves hardware disconnected without a dongle");
+    } else {
+        check(connectedFromStop, "autoConnect starts a stopped receiver when the dongle is present");
+        check(radio.running(), "autoConnect while stopped starts capture");
+        check(radio.hardwareConnected(), "autoConnect while stopped marks hardware connected");
+        check(radio.sourceKind() == SourceKind::RtlSdr, "autoConnect while stopped selects RTL-SDR");
+    }
+    radio.stop();
     radio.setSourceKind(SourceKind::None);
     std::this_thread::sleep_for(std::chrono::milliseconds(2100));
     const auto before = radio.pollHotplug();

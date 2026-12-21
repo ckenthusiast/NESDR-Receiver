@@ -4,6 +4,7 @@
 #include "tv/dvb_paths.hpp"
 #include "tv/dvbt_engine.hpp"
 #include "tv/mpeg_ts.hpp"
+#include "tv/tv_play_retry.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -264,6 +265,19 @@ void test_tv() {
     }
     seeded.leave();
     dvbt.leave();
+
+    TvPlayRetry retry;
+    retry.arm("BBC ONE Wales");
+    check(retry.takeIfReady(false, true).empty() && retry.pending == "BBC ONE Wales",
+          "TV autoplay stays pending while the DVB switch is running");
+    check(retry.takeIfReady(false, false).empty() && retry.pending == "BBC ONE Wales",
+          "TV autoplay stays pending until the frontend exists");
+    check(retry.takeIfReady(true, false) == "BBC ONE Wales" && retry.pending.empty(),
+          "TV autoplay retries the pending channel once the frontend is ready");
+    retry.arm("BBC ONE Wales");
+    retry.clear();
+    check(retry.pending.empty() && retry.takeIfReady(true, false).empty(),
+          "choosing another TV channel or leaving TV clears the pending autoplay");
 
     AnalogTvDecoder pal;
     AnalogTvControls palCfg;

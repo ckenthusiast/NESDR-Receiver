@@ -58,9 +58,30 @@ void MainWindow::enterTvTab() {
 }
 
 void MainWindow::leaveTvTab() {
+    pendingTvChannel_.clear();
     leaveDvbtMode();
     analog_.leave();
     tvSession_ = false;
+}
+
+void MainWindow::requestTvChannel(const std::string& channel) {
+    if (channel.empty()) return;
+    drivers_.refresh();
+    const bool switching = drivers_.switching() || dvbtSwitchPending_;
+    if (!switching && drivers_.frontendPresent() && dvbt_.play(channel)) {
+        pendingTvChannel_.clear();
+        return;
+    }
+    pendingTvChannel_.arm(channel);
+}
+
+void MainWindow::retryPendingTvChannel() {
+    drivers_.refresh();
+    const std::string channel =
+        pendingTvChannel_.takeIfReady(drivers_.frontendPresent(), drivers_.switching() || dvbtSwitchPending_);
+    if (channel.empty()) return;
+    if (!dvbt_.active()) dvbt_.enter();
+    if (!dvbt_.play(channel)) pendingTvChannel_.arm(channel);
 }
 
 void MainWindow::enterDvbtMode() {
@@ -99,6 +120,7 @@ void MainWindow::tickTv() {
         dvbt_.leave();
         dvbt_.enter();
         applyPendingQuickTune();
+        retryPendingTvChannel();
     }
     finishSdrSwitch();
     if (workspace_ != Workspace::Tv && !tvSession_) return;
@@ -111,6 +133,7 @@ void MainWindow::tickTv() {
         auto cfg = radio_.demod();
         dvbt_.setVolume(cfg.volume, cfg.mute);
         dvbt_.tick();
+        retryPendingTvChannel();
     } else {
         auto cfg = radio_.demod();
         analog_.setVolume(cfg.volume, cfg.mute);
@@ -184,7 +207,10 @@ void MainWindow::drawTvTab() {
             ImGui::PushID(static_cast<int>(svc.serviceId));
             char row[160];
             std::snprintf(row, sizeof(row), "%s   Ch %d   %s", svc.name.c_str(), svc.channel, svc.multiplex.c_str());
-            if (ImGui::Selectable(row, svc.name == st.playingName)) dvbt_.play(svc.name);
+            if (ImGui::Selectable(row, svc.name == st.playingName)) {
+                pendingTvChannel_.clear();
+                requestTvChannel(svc.name);
+            }
             ImGui::PopID();
             ImGui::PopID();
         }

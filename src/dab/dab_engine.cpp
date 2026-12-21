@@ -204,7 +204,9 @@ public:
     int motSubtype_ = 0;
 };
 
-DabEngine::DabEngine() : impl_(new Impl(this)) {}
+DabEngine::DabEngine() : impl_(new Impl(this)) { scanPath_ = configDir() / "dab_scan.json"; }
+
+void DabEngine::setScanPath(std::filesystem::path path) { scanPath_ = std::move(path); }
 
 DabEngine::~DabEngine() {
     leave();
@@ -215,6 +217,10 @@ bool DabEngine::enter() {
     if (active_.load()) return true;
     if (!radio_) return false;
 
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (pendingActive_ && !pendingBlock_.empty()) block_ = pendingBlock_;
+    }
     const DabBlock* block = findDabBlock(block_);
     const double hz = block ? block->frequencyHz : 225648000;
     {
@@ -237,18 +243,27 @@ bool DabEngine::enter() {
     }
     startHardware();
     setMessage("DAB receiver running at 2.048 MS/s");
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (pendingActive_) {
+            status_.message = "Tuning " + pendingBlock_ + " — waiting for " +
+                              (pendingLabel_.empty() ? "station" : pendingLabel_) + "...";
+        }
+    }
     return true;
 }
 
-void DabEngine::leave() {
+void DabEngine::leave(bool clearPending) {
     if (!active_.load() && !radio_) return;
     scanning_ = false;
-    {
+    if (clearPending) {
         std::lock_guard<std::mutex> lock(mu_);
         pendingActive_ = false;
         pendingBlock_.clear();
         pendingServiceId_ = 0;
         pendingLabel_.clear();
+        playingServiceId_ = 0;
+        playingFallbackLabel_.clear();
     }
     stopHardware();
     if (radio_ && radio_->dabCaptureActive()) radio_->endDabCapture();
@@ -317,18 +332,35 @@ void DabEngine::playService(const std::string& label) {
     playServiceId(chosen.serviceId);
 }
 
-void DabEngine::playServiceId(uint32_t sid) {
+void DabEngine::playServiceId(uint32_t sid, const std::string& fallbackLabel) {
     {
         std::lock_guard<std::mutex> lock(mu_);
         lastPlayRequestId_ = sid;
     }
-    if (!impl_->receiver_) return;
-    Service svc = impl_->receiver_->getService(sid);
-    if (svc.serviceId == 0) return;
-    impl_->receiver_->playSingleProgramme(*impl_, "", svc);
-    refreshHardwareServices();
+    std::string liveLabel;
+    if (impl_->receiver_) {
+        Service svc = impl_->receiver_->getService(sid);
+        if (svc.serviceId == 0) return;
+        impl_->receiver_->playSingleProgramme(*impl_, "", svc);
+        refreshHardwareServices();
+        liveLabel = trimLabel(svc.serviceLabel.utf8_label());
+    }
     std::lock_guard<std::mutex> lock(mu_);
-    status_.serviceLabel = svc.serviceLabel.utf8_label();
+    if (liveLabel.empty()) {
+        for (const auto& s : status_.services) {
+            if (s.serviceId == sid) {
+                liveLabel = trimLabel(s.label);
+                break;
+            }
+        }
+    }
+    const std::string fallback = trimLabel(fallbackLabel.empty() ? playingFallbackLabel_ : fallbackLabel);
+    if (liveLabel.empty()) liveLabel = fallback;
+    playingServiceId_ = sid;
+    if (!fallback.empty()) playingFallbackLabel_ = fallback;
+    else if (!liveLabel.empty()) playingFallbackLabel_ = liveLabel;
+    status_.serviceLabel = liveLabel;
+    status_.message = liveLabel.empty() ? std::string() : ("Playing " + liveLabel);
     for (const auto& s : status_.services) {
         if (s.serviceId == sid) {
             status_.codec = s.codec;
@@ -352,7 +384,7 @@ void DabEngine::requestService(const std::string& block, uint32_t serviceId, con
                 pendingServiceId_ = 0;
                 pendingLabel_.clear();
             }
-            playServiceId(found->serviceId);
+            playServiceId(found->serviceId, wantLabel);
             return;
         }
     }
@@ -410,14 +442,16 @@ void DabEngine::fulfillPendingService() {
     const DabServiceInfo* found = findService(services, serviceId, label);
     if (!found) return;
     const uint32_t sid = found->serviceId;
+    const std::string live = trimLabel(found->label);
     {
         std::lock_guard<std::mutex> lock(mu_);
         pendingActive_ = false;
         pendingBlock_.clear();
         pendingServiceId_ = 0;
         pendingLabel_.clear();
+        playingFallbackLabel_ = live.empty() ? label : live;
     }
-    playServiceId(sid);
+    playServiceId(sid, live.empty() ? label : live);
     (void)block;
 }
 
@@ -542,10 +576,38 @@ void DabEngine::tick() {
         status_.motStatus = impl_->motStatus_;
         status_.motBytes = impl_->motBytes_;
         status_.motSubtype = impl_->motSubtype_;
-        if (!impl_->message_.empty()) status_.message = impl_->message_;
+        if (!impl_->message_.empty() && playingServiceId_ == 0) status_.message = impl_->message_;
         status_.signalDb = status_.snrDb - 60.0f;
+        if (playingServiceId_ != 0) {
+            for (const auto& svc : status_.services) {
+                if (svc.serviceId != playingServiceId_) continue;
+                const std::string live = trimLabel(svc.label);
+                if (!live.empty()) {
+                    status_.serviceLabel = live;
+                    status_.message = "Playing " + live;
+                } else if (status_.serviceLabel.empty() && !playingFallbackLabel_.empty()) {
+                    status_.serviceLabel = playingFallbackLabel_;
+                    status_.message = "Playing " + playingFallbackLabel_;
+                }
+                break;
+            }
+        }
     }
     fulfillPendingService();
+    if (!impl_->receiver_) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (playingServiceId_ != 0) {
+            for (const auto& svc : status_.services) {
+                if (svc.serviceId != playingServiceId_) continue;
+                const std::string live = trimLabel(svc.label);
+                if (!live.empty()) {
+                    status_.serviceLabel = live;
+                    status_.message = "Playing " + live;
+                }
+                break;
+            }
+        }
+    }
     tickScan();
 }
 
@@ -621,8 +683,26 @@ size_t DabEngine::pullAudio(float* out, size_t n) {
     return got;
 }
 
+namespace {
+
+std::vector<DabScanHit> dedupeScanHits(std::vector<DabScanHit> hits) {
+    std::vector<DabScanHit> unique;
+    for (auto& hit : hits) {
+        if (hit.block.empty()) continue;
+        auto found = std::find_if(unique.begin(), unique.end(), [&](const DabScanHit& row) { return row.block == hit.block; });
+        if (found == unique.end()) {
+            unique.push_back(std::move(hit));
+            continue;
+        }
+        if (hit.services.size() >= found->services.size()) *found = std::move(hit);
+    }
+    return unique;
+}
+
+}  // namespace
+
 bool DabEngine::loadSavedScan() {
-    const auto path = configDir() / "dab_scan.json";
+    const auto path = scanPath_.empty() ? (configDir() / "dab_scan.json") : scanPath_;
     std::ifstream in(path);
     if (!in) return false;
     try {
@@ -649,6 +729,7 @@ bool DabEngine::loadSavedScan() {
             }
             if (!hit.block.empty()) loaded.push_back(std::move(hit));
         }
+        loaded = dedupeScanHits(std::move(loaded));
         std::lock_guard<std::mutex> lock(mu_);
         if (hits_.empty()) hits_ = std::move(loaded);
         return !hits_.empty();
@@ -658,8 +739,9 @@ bool DabEngine::loadSavedScan() {
 }
 
 void DabEngine::saveScan() const {
+    const auto hits = dedupeScanHits(hits_);
     nlohmann::json j = nlohmann::json::array();
-    for (const auto& hit : hits_) {
+    for (const auto& hit : hits) {
         nlohmann::json item;
         item["block"] = hit.block;
         item["frequency_hz"] = hit.frequencyHz;
@@ -675,7 +757,7 @@ void DabEngine::saveScan() const {
         }
         j.push_back(std::move(item));
     }
-    const auto path = configDir() / "dab_scan.json";
+    const auto path = scanPath_.empty() ? (configDir() / "dab_scan.json") : scanPath_;
     std::ofstream out(path);
     if (out) out << j.dump(2);
 }

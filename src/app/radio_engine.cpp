@@ -553,6 +553,7 @@ bool RadioEngine::autoConnect() {
     const auto devices = devices_.listRtlDevices();
     if (!devices.empty()) {
         setSourceKind(SourceKind::RtlSdr, devices.front().index);
+        if (!running()) start();
         if (running() && sourceKind_ == SourceKind::RtlSdr && hardwareConnected_) {
             lastError_.clear();
             return true;
