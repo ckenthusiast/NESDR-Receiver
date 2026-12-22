@@ -19,6 +19,18 @@
 #include <csignal>
 #endif
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include "tv/rtl2832u_usb_dvbt.hpp"
+#include "tv/win_bda_tuner.hpp"
+#endif
+
 #ifdef __linux__
 #include <fcntl.h>
 #include <linux/dvb/dmx.h>
@@ -76,6 +88,10 @@ DvbtEngine::DvbtEngine() {
 #endif
     storePath_ = configDir() / "dvbt_channels.json";
     frame_.assign(static_cast<size_t>(frameW_ * frameH_ * 3), 0);
+#ifdef _WIN32
+    usbTuner_ = std::make_unique<Rtl2832uUsbDvbt>();
+    winTuner_ = std::make_unique<WinBdaTuner>();
+#endif
 }
 
 DvbtEngine::~DvbtEngine() { leave(); }
@@ -83,7 +99,7 @@ DvbtEngine::~DvbtEngine() { leave(); }
 void DvbtEngine::setStorePath(std::filesystem::path path) { storePath_ = std::move(path); }
 
 bool DvbtEngine::frontendReady() const {
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
     return dvbtFrontendPresent();
 #else
     return false;
@@ -217,6 +233,9 @@ void DvbtEngine::stopPlayback() {
 #ifdef __linux__
     const pid_t pid = ffmpegPid_.load();
     if (pid > 0) kill(pid, SIGTERM);
+#elif defined(_WIN32)
+    HANDLE proc = static_cast<HANDLE>(winFfmpegProc_.load());
+    if (proc) TerminateProcess(proc, 0);
 #endif
     if (playThread_.joinable()) playThread_.join();
     pipePlayback_ = false;
@@ -442,14 +461,19 @@ bool DvbtEngine::saveChannels() const {
 }
 
 void DvbtEngine::scanLoop(bool includeVhf) {
+#ifdef _WIN32
+    dvbtDiagReset(includeVhf ? "DVB-T Scan (VHF + UHF)" : "DVB-T Scan (UK Freeview SD Ch 21-60)");
+#endif
     std::vector<DvbtRfChannel> sweep;
     for (const auto& ch : dvbtChannelTable()) {
         if (!includeVhf && ch.vhf) continue;
         sweep.push_back(ch);
     }
     std::vector<DvbtService> found;
+    std::string fatalError;
     for (size_t i = 0; i < sweep.size() && scanning_.load(); ++i) {
         const auto& ch = sweep[i];
+        bool tuned = false;
         bool locked = false;
         std::string names;
         {
@@ -458,7 +482,15 @@ void DvbtEngine::scanLoop(bool includeVhf) {
             status_.frequencyHz = ch.centerHz;
         }
         std::vector<DvbtService> mux;
-        locked = tuneHardware(ch, true) && collectSi(2500, mux);
+        tuned = tuneHardware(ch, true);
+#ifdef _WIN32
+        const int siDwellMs = 3500;
+#else
+        const int siDwellMs = 2500;
+#endif
+        if (tuned) {
+            locked = collectSi(siDwellMs, mux);
+        }
         if (locked) {
             for (const auto& svc : mux) {
                 if (!names.empty()) names += ", ";
@@ -466,9 +498,53 @@ void DvbtEngine::scanLoop(bool includeVhf) {
                 found.push_back(svc);
             }
         }
-        char line[192];
+        char line[256];
+        float snrDb = locked ? 22.0f : 0.0f;
+        float sigDb = locked ? -40.0f : -120.0f;
+#ifdef _WIN32
+        if (usingUsbTuner_ && usbTuner_) {
+            const Rtl2832uDvbtStats st = usbTuner_->lastTuneStats();
+            const uint64_t tsKb = usbTuner_->tsBytesReceived() / 1024u;
+            const std::string usbErr = usbTuner_->lastError();
+            snrDb = st.snrDb;
+            sigDb = st.signalDb;
+            if (!usbTuner_->isOpen() && !usbErr.empty()) {
+                fatalError = usbErr;
+                std::snprintf(line, sizeof(line), "Ch %d (%.0f MHz)  ERROR: %s",
+                              ch.channel, ch.centerHz / 1e6, usbErr.c_str());
+                std::lock_guard<std::mutex> lock(mu_);
+                status_.channel = ch.channel;
+                status_.frequencyHz = ch.centerHz;
+                status_.locked = false;
+                status_.hasLock = false;
+                status_.scanLine = line;
+                status_.message = line;
+                break;
+            }
+            if (locked) {
+                std::snprintf(line, sizeof(line), "Ch %d (%.0f MHz)  FSM=%u  SNR=%.1f dB  TS=%llu KB%s%s",
+                              ch.channel, ch.centerHz / 1e6, st.fsmStage, st.snrDb,
+                              static_cast<unsigned long long>(tsKb),
+                              names.empty() ? "" : " — ", names.c_str());
+            } else if (tuned) {
+                std::snprintf(line, sizeof(line), "Ch %d (%.0f MHz)  FSM=%u  SNR=%.1f dB  TS=%llu KB (no SI)",
+                              ch.channel, ch.centerHz / 1e6, st.fsmStage, st.snrDb,
+                              static_cast<unsigned long long>(tsKb));
+            } else if (!usbErr.empty()) {
+                std::snprintf(line, sizeof(line), "Ch %d (%.0f MHz)  %s",
+                              ch.channel, ch.centerHz / 1e6, usbErr.c_str());
+            } else {
+                std::snprintf(line, sizeof(line), "Ch %d (%.0f MHz)  FSM=%u  no lock",
+                              ch.channel, ch.centerHz / 1e6, st.fsmStage);
+            }
+        } else {
+            std::snprintf(line, sizeof(line), "Ch %d — %.0f MHz — %s%s", ch.channel, ch.centerHz / 1e6,
+                          locked ? "Locked" : "no lock", names.empty() ? "" : (": " + names).c_str());
+        }
+#else
         std::snprintf(line, sizeof(line), "Ch %d — %.0f MHz — %s%s", ch.channel, ch.centerHz / 1e6,
                       locked ? "Locked" : "no lock", names.empty() ? "" : (": " + names).c_str());
+#endif
         std::lock_guard<std::mutex> lock(mu_);
         status_.channel = ch.channel;
         status_.frequencyHz = ch.centerHz;
@@ -476,8 +552,8 @@ void DvbtEngine::scanLoop(bool includeVhf) {
         status_.hasLock = locked;
         status_.scanProgress = static_cast<float>(i + 1) / static_cast<float>(sweep.size());
         status_.scanLine = line;
-        status_.snrDb = locked ? 22.0f : 4.0f;
-        status_.signalDb = locked ? -40.0f : -78.0f;
+        status_.snrDb = snrDb;
+        status_.signalDb = sigDb;
         status_.message = line;
     }
     const bool stopped = !scanning_.load();
@@ -486,7 +562,8 @@ void DvbtEngine::scanLoop(bool includeVhf) {
     std::lock_guard<std::mutex> lock(mu_);
     status_.scanning = false;
     status_.scanProgress = 1.0f;
-    if (services_.empty()) status_.message = stopped ? "Scan stopped with no channels" : "Scan complete with no channels";
+    if (!fatalError.empty()) status_.message = "Scan failed: " + fatalError;
+    else if (services_.empty()) status_.message = stopped ? "Scan stopped with no channels" : "Scan complete with no channels";
     else if (stopped) status_.message = "Scan stopped";
     else status_.message = "Scan complete";
 }
@@ -546,6 +623,19 @@ bool DvbtEngine::tuneHardware(const DvbtRfChannel& ch, bool forScan) {
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
     }
     return false;
+#elif defined(_WIN32)
+    auto cancelFn = [this, forScan] { return lockWaitCancelled(forScan); };
+    // Primary unified WinUSB path: use RTL2832U + R820T userspace libusb driver whenever available.
+    if (usbTuner_ && (usbTuner_->isOpen() || rtl2832uUsbDevicePresent(true) || !winBdaTunerPresent())) {
+        if (winTuner_ && winTuner_->isOpen()) winTuner_->close();
+        usingUsbTuner_ = true;
+        return usbTuner_->openAndTune(ch.centerHz, ch.bandwidthHz, cancelFn);
+    }
+    // Automatic fallback to Windows BDA only if no WinUSB RTL2832U dongle is present.
+    if (usbTuner_ && usbTuner_->isOpen()) usbTuner_->close();
+    usingUsbTuner_ = false;
+    if (!winTuner_) return false;
+    return winTuner_->openAndTune(ch.centerHz, ch.bandwidthHz, cancelFn);
 #else
     (void)ch;
     (void)forScan;
@@ -591,6 +681,37 @@ bool DvbtEngine::readHardwareStats(DvbtStatus& st) {
         }
     }
     return true;
+#elif defined(_WIN32)
+    // During an active scan, scanLoop() owns the tuner and updates status_ directly.
+    if (scanning_.load()) return false;
+    if (usingUsbTuner_) {
+        if (!usbTuner_) return false;
+        Rtl2832uDvbtStats usb{};
+        if (!usbTuner_->readStats(usb)) return false;
+        st.hasSignal = usb.hasSignal;
+        st.hasCarrier = usb.hasCarrier;
+        st.hasViterbi = usb.hasViterbi;
+        st.hasSync = usb.hasSync;
+        st.hasLock = usb.hasLock;
+        st.locked = usb.hasLock;
+        st.signalDb = usb.signalDb;
+        st.snrDb = usb.snrDb;
+        st.ber = usb.ber;
+        st.uncorrected = usb.uncorrected;
+        return true;
+    }
+    if (!winTuner_) return false;
+    WinBdaStats bda{};
+    if (!winTuner_->readStats(bda)) return false;
+    st.hasSignal = bda.hasSignal;
+    st.hasCarrier = bda.hasCarrier;
+    st.hasViterbi = bda.hasViterbi;
+    st.hasSync = bda.hasSync;
+    st.hasLock = bda.hasLock;
+    st.locked = bda.hasLock;
+    st.signalDb = bda.signalDb;
+    st.snrDb = bda.snrDb;
+    return true;
 #else
     (void)st;
     return false;
@@ -611,11 +732,15 @@ void DvbtEngine::closeHardwareLocked() {
         ::close(frontendFd_);
         frontendFd_ = -1;
     }
+#elif defined(_WIN32)
+    if (usbTuner_) usbTuner_->close();
+    if (winTuner_) winTuner_->close();
+    usingUsbTuner_ = false;
 #endif
 }
 
 void DvbtEngine::closeHardware() {
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
     std::lock_guard<std::mutex> lock(hwMu_);
     closeHardwareLocked();
 #endif
@@ -655,6 +780,55 @@ bool DvbtEngine::collectSi(int dwellMs, std::vector<DvbtService>& found) {
     }
     ::close(dvr);
     ::close(demux);
+    int channel = 0;
+    double freq = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        channel = status_.channel;
+        freq = status_.frequencyHz;
+    }
+    bool any = false;
+    for (const auto& ts : parser.services()) {
+        if (ts.name.empty() && ts.videoPid == 0) continue;
+        DvbtService svc;
+        svc.channel = channel;
+        svc.frequencyHz = freq;
+        svc.serviceId = ts.programNumber;
+        svc.videoPid = ts.videoPid;
+        svc.audioPid = ts.audioPid;
+        svc.lcn = ts.lcn;
+        svc.name = ts.name.empty() ? ("Service " + std::to_string(ts.programNumber)) : ts.name;
+        svc.provider = ts.provider;
+        found.push_back(std::move(svc));
+        any = true;
+    }
+    return any || parser.havePat();
+#elif defined(_WIN32)
+    const bool tunerOpen = usingUsbTuner_ ? (usbTuner_ && usbTuner_->isOpen()) : (winTuner_ && winTuner_->isOpen());
+    if (!tunerOpen) return false;
+    MpegTsParser parser;
+    std::vector<uint8_t> buf(188 * 128);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(dwellMs);
+    size_t totalTsBytes = 0;
+    while (scanning_.load() && std::chrono::steady_clock::now() < deadline) {
+        const size_t n = usingUsbTuner_ ? usbTuner_->readTs(buf.data(), buf.size(), 50)
+                                        : winTuner_->readTs(buf.data(), buf.size(), 50);
+        if (n > 0) {
+            totalTsBytes += n;
+            parser.push(buf.data(), n);
+        }
+        if (parser.havePat() && parser.haveSdt() && parser.haveNit()) break;
+    }
+    {
+        char diag[192];
+        const uint64_t rawBytes = (usingUsbTuner_ && usbTuner_) ? usbTuner_->rawBytesReceived() : 0;
+        std::snprintf(diag, sizeof(diag),
+                      "collectSi: rawBytes=%llu tsBytes=%zu pat=%d sdt=%d nit=%d services=%zu",
+                      static_cast<unsigned long long>(rawBytes), totalTsBytes,
+                      parser.havePat() ? 1 : 0, parser.haveSdt() ? 1 : 0,
+                      parser.haveNit() ? 1 : 0, parser.services().size());
+        dvbtDiagLog(diag);
+    }
     int channel = 0;
     double freq = 0.0;
     {
@@ -734,6 +908,35 @@ void DvbtEngine::playbackLoop() {
         return;
     }
     decodeLoop(dvrFd, chosen.serviceId, false, false);
+#elif defined(_WIN32)
+    if (playStop_.load()) {
+        playing_ = false;
+        return;
+    }
+    DvbtService chosen;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (const auto& svc : services_) {
+            if (svc.name == status_.playingName) chosen = svc;
+        }
+    }
+    const DvbtRfChannel* rf = findDvbtChannel(chosen.channel);
+    if (!rf || !tuneHardware(*rf, false)) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!playStop_.load()) {
+            const std::string err = usingUsbTuner_
+                ? (usbTuner_ ? usbTuner_->lastError() : std::string())
+                : (winTuner_ ? winTuner_->lastError() : std::string());
+            status_.message = err.empty() ? "Could not lock the multiplex" : err;
+        }
+        playing_ = false;
+        return;
+    }
+    if (playStop_.load()) {
+        playing_ = false;
+        return;
+    }
+    decodeLoopWin(chosen.serviceId);
 #else
     playing_ = false;
 #endif
@@ -1025,5 +1228,196 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
     playing_ = false;
 #endif
 }
+
+
+#ifdef _WIN32
+void DvbtEngine::decodeLoopWin(uint16_t serviceId) {
+    auto setMessage = [&](const std::string& text) {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.message = text;
+    };
+
+    const std::string ffmpegPath = winFindExecutable("ffmpeg.exe");
+    if (ffmpegPath.empty()) {
+        setMessage("Locked on multiplex — install ffmpeg.exe (on PATH or in app folder) to decode MPEG-2 video/audio");
+        std::vector<uint8_t> drain(188 * 64);
+        while (!playStop_.load()) {
+            if (usingUsbTuner_ && usbTuner_) usbTuner_->readTs(drain.data(), drain.size(), 100);
+            else if (!usingUsbTuner_ && winTuner_) winTuner_->readTs(drain.data(), drain.size(), 100);
+            else std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        playing_ = false;
+        return;
+    }
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE inRead = nullptr, inWrite = nullptr;
+    HANDLE vidRead = nullptr, vidWrite = nullptr;
+    if (!CreatePipe(&inRead, &inWrite, &sa, 512 * 1024) || !CreatePipe(&vidRead, &vidWrite, &sa, 512 * 1024)) {
+        if (inRead) CloseHandle(inRead);
+        if (inWrite) CloseHandle(inWrite);
+        if (vidRead) CloseHandle(vidRead);
+        if (vidWrite) CloseHandle(vidWrite);
+        setMessage("Could not create ffmpeg pipes");
+        playing_ = false;
+        return;
+    }
+    SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(vidRead, HANDLE_FLAG_INHERIT, 0);
+
+    static std::atomic<uint64_t> pipeSeq{0};
+    const uint64_t seq = ++pipeSeq;
+    wchar_t audioPipeName[128];
+    std::swprintf(audioPipeName, 128, L"\\\\.\\pipe\\nesdr-dvbt-audio-%lu-%llu",
+                  static_cast<unsigned long>(GetCurrentProcessId()), static_cast<unsigned long long>(seq));
+    HANDLE audPipe = CreateNamedPipeW(audioPipeName, PIPE_ACCESS_INBOUND,
+                                      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 65536, 65536, 0, nullptr);
+    if (audPipe == INVALID_HANDLE_VALUE) {
+        CloseHandle(inRead);
+        CloseHandle(inWrite);
+        CloseHandle(vidRead);
+        CloseHandle(vidWrite);
+        setMessage("Could not create ffmpeg audio pipe");
+        playing_ = false;
+        return;
+    }
+
+    char mapV[64];
+    char mapA[64];
+    if (serviceId > 0) {
+        std::snprintf(mapV, sizeof(mapV), "0:p:%u:v:0?", static_cast<unsigned>(serviceId));
+        std::snprintf(mapA, sizeof(mapA), "0:p:%u:a:0?", static_cast<unsigned>(serviceId));
+    } else {
+        std::snprintf(mapV, sizeof(mapV), "0:v:0?");
+        std::snprintf(mapA, sizeof(mapA), "0:a:0?");
+    }
+
+    auto toWide = [](const std::string& s) {
+        const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+        std::wstring w(static_cast<size_t>(std::max(0, n)), L'\0');
+        if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+        return w;
+    };
+
+    std::wstring cmdLine = L"\"" + toWide(ffmpegPath) +
+        L"\" -hide_banner -loglevel error -probesize 3000000 -analyzeduration 3000000 -err_detect ignore_err "
+        L"-f mpegts -i pipe:0 -map " + toWide(mapV) +
+        L" -vf scale=640:360,fps=25 -pix_fmt rgb24 -f rawvideo pipe:1 -map " + toWide(mapA) +
+        L" -ac 1 -ar 48000 -f f32le " + std::wstring(audioPipeName);
+
+    HANDLE nulOut = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ, &sa, OPEN_EXISTING, 0, nullptr);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = inRead;
+    si.hStdOutput = vidWrite;
+    si.hStdError = (nulOut != INVALID_HANDLE_VALUE) ? nulOut : vidWrite;
+
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+    cmdBuf.push_back(L'\0');
+    const BOOL ok = CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+
+    CloseHandle(inRead);
+    CloseHandle(vidWrite);
+    if (nulOut != INVALID_HANDLE_VALUE) CloseHandle(nulOut);
+
+    if (!ok) {
+        CloseHandle(inWrite);
+        CloseHandle(vidRead);
+        CloseHandle(audPipe);
+        setMessage("Could not start ffmpeg.exe");
+        playing_ = false;
+        return;
+    }
+    CloseHandle(pi.hThread);
+    winFfmpegProc_.store(pi.hProcess);
+
+    std::thread videoReader([this, vidRead] {
+        const size_t frameBytes = static_cast<size_t>(frameW_) * static_cast<size_t>(frameH_) * 3u;
+        std::vector<uint8_t> frame(frameBytes);
+        size_t got = 0;
+        while (!playStop_.load()) {
+            DWORD n = 0;
+            if (!ReadFile(vidRead, frame.data() + got, static_cast<DWORD>(frameBytes - got), &n, nullptr) || n == 0) break;
+            got += n;
+            if (got == frameBytes) {
+                std::lock_guard<std::mutex> lock(mu_);
+                frame_ = frame;
+                frameSeq_++;
+                got = 0;
+            }
+        }
+    });
+
+    std::thread audioReader([this, audPipe] {
+        const BOOL connected = ConnectNamedPipe(audPipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
+        if (!connected) return;
+        float pcm[1024];
+        uint8_t hold[sizeof(float)]{};
+        size_t held = 0;
+        while (!playStop_.load()) {
+            uint8_t raw[sizeof(pcm)];
+            DWORD n = 0;
+            if (!ReadFile(audPipe, raw, sizeof(raw), &n, nullptr) || n == 0) break;
+            size_t offset = 0;
+            if (held > 0) {
+                while (held < sizeof(float) && offset < n) hold[held++] = raw[offset++];
+                if (held == sizeof(float)) {
+                    float sample = 0.0f;
+                    std::memcpy(&sample, hold, sizeof(float));
+                    audio_.write(&sample, 1);
+                    held = 0;
+                }
+            }
+            const size_t bytes = n - offset;
+            const size_t samples = bytes / sizeof(float);
+            if (samples > 0) {
+                std::memcpy(pcm, raw + offset, samples * sizeof(float));
+                audio_.write(pcm, samples);
+            }
+            const size_t rem = bytes % sizeof(float);
+            if (rem > 0) {
+                std::memcpy(hold, raw + offset + samples * sizeof(float), rem);
+                held = rem;
+            }
+        }
+    });
+
+    std::vector<uint8_t> tsBuf(188 * 128);
+    while (!playStop_.load()) {
+        if (usingUsbTuner_ ? !usbTuner_ : !winTuner_) break;
+        const size_t n = usingUsbTuner_ ? usbTuner_->readTs(tsBuf.data(), tsBuf.size(), 50)
+                                        : winTuner_->readTs(tsBuf.data(), tsBuf.size(), 50);
+        if (n == 0) continue;
+        size_t writtenTotal = 0;
+        while (writtenTotal < n && !playStop_.load()) {
+            DWORD written = 0;
+            if (!WriteFile(inWrite, tsBuf.data() + writtenTotal, static_cast<DWORD>(n - writtenTotal), &written, nullptr) || written == 0) {
+                playStop_ = true;
+                break;
+            }
+            writtenTotal += written;
+        }
+    }
+
+    CloseHandle(inWrite);
+    CancelIoEx(audPipe, nullptr);
+    DisconnectNamedPipe(audPipe);
+    CloseHandle(audPipe);
+    CloseHandle(vidRead);
+    TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 500);
+    winFfmpegProc_.store(nullptr);
+    CloseHandle(pi.hProcess);
+
+    if (videoReader.joinable()) videoReader.join();
+    if (audioReader.joinable()) audioReader.join();
+    playing_ = false;
+}
+#endif
 
 }  // namespace nesdr

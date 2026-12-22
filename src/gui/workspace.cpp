@@ -6,6 +6,8 @@ const char* workspaceId(Workspace workspace) {
     switch (workspace) {
         case Workspace::Am: return "AM";
         case Workspace::Sw: return "SW";
+        case Workspace::Vhf: return "VHF";
+        case Workspace::Uhf: return "UHF";
         case Workspace::Dab: return "DAB";
         case Workspace::Tv: return "TV";
         case Workspace::RfScanner: return "RF Scanner";
@@ -21,6 +23,8 @@ const char* workspaceLabel(Workspace workspace) {
     switch (workspace) {
         case Workspace::Am: return "AM / MW / LW";
         case Workspace::Sw: return "SW";
+        case Workspace::Vhf: return "VHF";
+        case Workspace::Uhf: return "UHF";
         case Workspace::Dab: return "DAB / DAB+";
         case Workspace::Tv: return "TV";
         case Workspace::RfScanner: return "RF Scanner";
@@ -35,6 +39,8 @@ const char* workspaceLabel(Workspace workspace) {
 Workspace workspaceFromId(const std::string& id) {
     if (id == "AM" || id == "AM / MW / LW") return Workspace::Am;
     if (id == "SW") return Workspace::Sw;
+    if (id == "VHF") return Workspace::Vhf;
+    if (id == "UHF") return Workspace::Uhf;
     if (id == "DAB" || id == "DAB / DAB+") return Workspace::Dab;
     if (id == "TV") return Workspace::Tv;
     if (id == "RF Scanner") return Workspace::RfScanner;

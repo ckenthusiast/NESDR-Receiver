@@ -487,3 +487,48 @@
 
 /* Define to `unsigned long' if <sys/types.h> does not define. */
 /* #undef uintptr_t */
+
+#ifdef _WIN32
+#undef HAVE_ARPA_INET_H
+#undef HAVE_DLCLOSE
+#undef HAVE_DLFCN_H
+#undef HAVE_DLOPEN
+#undef HAVE_DLSYM
+#undef HAVE_GAI_ADDRCONFIG
+#undef HAVE_GETADDRINFO
+#undef HAVE_GETPAGESIZE
+#undef HAVE_GETUID
+#undef HAVE_LANGINFO_H
+#undef HAVE_MKFIFO
+#undef HAVE_MMAP
+#undef HAVE_NETDB_H
+#undef HAVE_NETINET_IN_H
+#undef HAVE_NL_LANGINFO
+#undef HAVE_RANDOM
+#undef HAVE_SCHED_H
+#undef HAVE_SCHED_SETSCHEDULER
+#undef HAVE_SETPRIORITY
+#undef HAVE_SETUID
+#undef HAVE_SNDIO_H
+#undef HAVE_SYS_IOCTL_H
+#undef HAVE_SYS_RESOURCE_H
+#undef HAVE_SYS_SELECT_H
+#undef HAVE_SYS_SIGNAL_H
+#undef HAVE_SYS_SOCKET_H
+#undef HAVE_SYS_SOUNDCARD_H
+#undef HAVE_SYS_WAIT_H
+#undef HAVE_TERMIOS
+#undef FIFO
+#undef NETWORK
+#undef DYNAMIC_BUILD
+#undef USE_MODULES
+#undef SIZEOF_LONG
+#define SIZEOF_LONG 4
+#ifdef _MSC_VER
+#undef HAVE_DIRENT_H
+#undef HAVE_STRINGS_H
+#undef HAVE_SYS_PARAM_H
+#undef HAVE_SYS_TIME_H
+#undef HAVE_UNISTD_H
+#endif
+#endif

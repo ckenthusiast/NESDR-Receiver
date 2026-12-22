@@ -99,6 +99,10 @@ void MainWindow::drawRibbon() {
     ImGui::SameLine();
     ribbonButton("SW", Workspace::Sw, 0);
     ImGui::SameLine();
+    ribbonButton("VHF", Workspace::Vhf, 0);
+    ImGui::SameLine();
+    ribbonButton("UHF", Workspace::Uhf, 0);
+    ImGui::SameLine();
     ribbonButton("DAB / DAB+", Workspace::Dab, 0);
     ImGui::SameLine();
     ribbonButton("TV", Workspace::Tv, 0);
@@ -142,6 +146,8 @@ void MainWindow::drawWorkspace() {
     switch (workspace_) {
         case Workspace::Am: drawAmWorkspace(); break;
         case Workspace::Sw: drawSwWorkspace(); break;
+        case Workspace::Vhf: drawVhfWorkspace(); break;
+        case Workspace::Uhf: drawUhfWorkspace(); break;
         case Workspace::Dab: drawDabWorkspace(); break;
         case Workspace::Tv: drawTvWorkspace(); break;
         case Workspace::RfScanner: drawRfScannerWorkspace(); break;
@@ -180,7 +186,9 @@ void MainWindow::setWorkspace(Workspace next) {
         if (!session_.tvChannel.empty() && dvbt_.status().playingName.empty()) requestTvChannel(session_.tvChannel);
         return;
     }
+#ifndef _WIN32
     if (watchingDvbt() || drivers_.frontendPresent() || drivers_.dvbHoldsDongle()) requestSdrDriver();
+#endif
     else if (!radio_.hardwareConnected() && radio_.sourceKind() != SourceKind::IqFile) radio_.autoConnect();
     applyWorkspaceTuning(next);
 }
@@ -229,6 +237,28 @@ void MainWindow::applyWorkspaceTuning(Workspace workspace) {
         cfg = radio_.demod();
         if (cfg.mode != DemodMode::USB && cfg.mode != DemodMode::LSB && cfg.mode != DemodMode::CW) cfg.mode = DemodMode::AM;
         cfg.squelchEnabled = false;
+        radio_.setDemod(cfg);
+    } else if (workspace == Workspace::Vhf) {
+        if (radio_.directSampling() != DirectSampling::Disabled) radio_.setDirectSampling(DirectSampling::Disabled);
+        if (radio_.vfoHz() < 30.0e6 || radio_.vfoHz() > 300.0e6) radio_.setVfo(vhfHz_, true);
+        else vhfHz_ = radio_.vfoHz();
+        cfg = radio_.demod();
+        if (cfg.mode != DemodMode::NFM && cfg.mode != DemodMode::AM && cfg.mode != DemodMode::WFM) {
+            cfg.mode = DemodMode::NFM;
+            cfg.bandwidthHz = defaultBandwidth(cfg.mode);
+        }
+        cfg.squelchEnabled = true;
+        radio_.setDemod(cfg);
+    } else if (workspace == Workspace::Uhf) {
+        if (radio_.directSampling() != DirectSampling::Disabled) radio_.setDirectSampling(DirectSampling::Disabled);
+        if (radio_.vfoHz() < 300.0e6 || radio_.vfoHz() > 1700.0e6) radio_.setVfo(uhfHz_, true);
+        else uhfHz_ = radio_.vfoHz();
+        cfg = radio_.demod();
+        if (cfg.mode != DemodMode::NFM && cfg.mode != DemodMode::AM && cfg.mode != DemodMode::WFM) {
+            cfg.mode = DemodMode::NFM;
+            cfg.bandwidthHz = defaultBandwidth(cfg.mode);
+        }
+        cfg.squelchEnabled = true;
         radio_.setDemod(cfg);
     } else if (workspace == Workspace::RfScanner) {
         radio_.setDirectSampling(radio_.vfoHz() < 24.0e6 ? DirectSampling::QBranch : DirectSampling::Disabled);
@@ -626,6 +656,268 @@ void MainWindow::drawSwWorkspace() {
     ImGui::EndChild();
 }
 
+void MainWindow::drawVhfWorkspace() {
+    drawDriverNotice();
+    struct SubBand {
+        const char* label;
+        double startHz;
+        double endHz;
+        double defaultHz;
+        DemodMode mode;
+        float bwHz;
+    };
+    static const SubBand kBands[] = {
+        {"Airband (118-137 AM)", 118.0e6, 137.0e6, 121.500e6, DemodMode::AM, 10000.0f},
+        {"2m Amateur (144-146 NFM)", 144.0e6, 146.0e6, 145.500e6, DemodMode::NFM, 12500.0f},
+        {"Marine VHF (156-163 NFM)", 156.0e6, 163.0e6, 156.800e6, DemodMode::NFM, 12500.0f},
+        {"VHF Low PMR (66-88 NFM)", 66.0e6, 88.0e6, 71.500e6, DemodMode::NFM, 12500.0f},
+        {"VHF High PMR (164-174 NFM)", 164.0e6, 174.0e6, 165.050e6, DemodMode::NFM, 12500.0f},
+        {"Weather / NOAA (162.4-162.55 NFM)", 162.400e6, 162.550e6, 162.550e6, DemodMode::NFM, 12500.0f},
+    };
+    struct QuickCh {
+        const char* name;
+        double hz;
+        DemodMode mode;
+        float bwHz;
+    };
+    static const QuickCh kChannels[] = {
+        {"Airband Emergency / Guard", 121.500e6, DemodMode::AM, 10000.0f},
+        {"Airband Heathrow ATIS", 128.075e6, DemodMode::AM, 10000.0f},
+        {"Airband Approach", 119.725e6, DemodMode::AM, 10000.0f},
+        {"2m Amateur FM Calling", 145.500e6, DemodMode::NFM, 12500.0f},
+        {"2m APRS Packet", 144.800e6, DemodMode::NFM, 12500.0f},
+        {"ISS Voice Downlink", 145.800e6, DemodMode::NFM, 12500.0f},
+        {"Marine Ch 16 Distress/Calling", 156.800e6, DemodMode::NFM, 12500.0f},
+        {"Marine Ch 06 Inter-ship", 156.300e6, DemodMode::NFM, 12500.0f},
+        {"Marine Ch 72 Leisure", 156.625e6, DemodMode::NFM, 12500.0f},
+        {"NOAA Weather WX1", 162.550e6, DemodMode::NFM, 12500.0f},
+        {"NOAA Weather WX2", 162.400e6, DemodMode::NFM, 12500.0f},
+        {"NOAA Weather WX3", 162.475e6, DemodMode::NFM, 12500.0f},
+    };
+
+    const float listW = 340.0f;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    ImGui::BeginChild("vhf_tuner", ImVec2(std::max(320.0f, avail.x - listW - 8.0f), avail.y), true);
+    ImGui::TextDisabled("VHF (30 - 300 MHz)");
+    for (int i = 0; i < 6; ++i) {
+        if (i % 3 != 0) ImGui::SameLine();
+        ImGui::PushID(i);
+        const bool on = vhfPreset_ == i;
+        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.34f, 0.44f, 1));
+        if (ImGui::Button(kBands[i].label)) {
+            vhfPreset_ = i;
+            vhfHz_ = kBands[i].defaultHz;
+            auto cfg = radio_.demod();
+            cfg.mode = kBands[i].mode;
+            cfg.bandwidthHz = kBands[i].bwHz;
+            radio_.setDemod(cfg);
+            radio_.setDirectSampling(DirectSampling::Disabled);
+            radio_.setVfo(vhfHz_, true);
+        }
+        if (on) ImGui::PopStyleColor();
+        ImGui::PopID();
+    }
+
+    auto cfg = radio_.demod();
+    const char* modes[] = {"NFM", "AM", "WFM"};
+    int modeIdx = cfg.mode == DemodMode::AM ? 1 : cfg.mode == DemodMode::WFM ? 2 : 0;
+    ImGui::SetNextItemWidth(90);
+    if (ImGui::Combo("Mode", &modeIdx, modes, 3)) {
+        cfg.mode = modeIdx == 1 ? DemodMode::AM : modeIdx == 2 ? DemodMode::WFM : DemodMode::NFM;
+        cfg.bandwidthHz = defaultBandwidth(cfg.mode);
+        radio_.setDemod(cfg);
+    }
+    ImGui::SameLine();
+    bool squelch = cfg.squelchEnabled;
+    if (ImGui::Checkbox("Squelch", &squelch)) {
+        cfg.squelchEnabled = squelch;
+        radio_.setDemod(cfg);
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120);
+    if (ImGui::SliderFloat("##vhf_sql", &cfg.squelchDb, -90.0f, -20.0f, "%.0f dB")) radio_.setDemod(cfg);
+
+    if (fontVfo_) ImGui::PushFont(fontVfo_);
+    ImGui::Text("%.4f", radio_.vfoHz() / 1e6);
+    if (fontVfo_) ImGui::PopFont();
+    ImGui::SameLine();
+    ImGui::TextUnformatted("MHz");
+    if (radio_.vfoHz() >= 30.0e6 && radio_.vfoHz() <= 300.0e6) vhfHz_ = radio_.vfoHz();
+
+    drawBroadcastControls(true, true, "Scan VHF Band");
+    ImGui::TextUnformatted("Signal");
+    drawSignalBar(radio_.signalDb());
+    const float specH = std::max(180.0f, ImGui::GetContentRegionAvail().y - 6.0f);
+    auto hit = spectrumView_.draw(radio_.spectrum(), radio_.vfoHz(), radio_.demod().bandwidthHz, radio_.demod().mode,
+                                  view_, specH);
+    if (hit.tuned) {
+        vhfHz_ = hit.tunedHz;
+        radio_.setVfo(hit.tunedHz, true);
+    }
+    if (hit.panned) radio_.setVfo(hit.tunedHz, true);
+    if (hit.wheelSteps != 0.0f) radio_.setVfo(radio_.vfoHz() + (hit.wheelSteps > 0 ? 12500.0 : -12500.0), true);
+    if (hit.bandwidthChanged) {
+        cfg.bandwidthHz = hit.bandwidthHz;
+        radio_.setDemod(cfg);
+    }
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+    ImGui::BeginChild("vhf_list_wrap", ImVec2(listW, avail.y), true);
+    ImGui::TextUnformatted("VHF Channels & Stations");
+    ImGui::BeginChild("vhf_quick_chs", ImVec2(0, 0), false);
+    for (int i = 0; i < static_cast<int>(sizeof(kChannels) / sizeof(kChannels[0])); ++i) {
+        ImGui::PushID(i);
+        char row[128];
+        std::snprintf(row, sizeof(row), "%.4f MHz  %s (%s)", kChannels[i].hz / 1e6, kChannels[i].name,
+                      demodModeName(kChannels[i].mode));
+        if (ImGui::Selectable(row, std::fabs(radio_.vfoHz() - kChannels[i].hz) < 1000.0)) {
+            vhfHz_ = kChannels[i].hz;
+            auto c = radio_.demod();
+            c.mode = kChannels[i].mode;
+            c.bandwidthHz = kChannels[i].bwHz;
+            radio_.setDemod(c);
+            radio_.setDirectSampling(DirectSampling::Disabled);
+            radio_.setVfo(kChannels[i].hz, true);
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    ImGui::EndChild();
+}
+
+void MainWindow::drawUhfWorkspace() {
+    drawDriverNotice();
+    struct SubBand {
+        const char* label;
+        double startHz;
+        double endHz;
+        double defaultHz;
+        DemodMode mode;
+        float bwHz;
+    };
+    static const SubBand kBands[] = {
+        {"UHF Airband (225-400 AM)", 225.0e6, 400.0e6, 243.000e6, DemodMode::AM, 10000.0f},
+        {"70cm Amateur (430-440 NFM)", 430.0e6, 440.0e6, 433.500e6, DemodMode::NFM, 12500.0f},
+        {"ISM 433.92 MHz", 433.05e6, 434.79e6, 433.920e6, DemodMode::NFM, 12500.0f},
+        {"PMR446 (446.0-446.2 NFM)", 446.0e6, 446.2e6, 446.00625e6, DemodMode::NFM, 12500.0f},
+        {"UHF Business (450-470 NFM)", 450.0e6, 470.0e6, 453.000e6, DemodMode::NFM, 12500.0f},
+        {"FRS / GMRS (462-467 NFM)", 462.5e6, 467.7e6, 462.5625e6, DemodMode::NFM, 12500.0f},
+        {"ISM 868 MHz (NFM)", 868.0e6, 868.6e6, 868.300e6, DemodMode::NFM, 12500.0f},
+    };
+    struct QuickCh {
+        const char* name;
+        double hz;
+        DemodMode mode;
+        float bwHz;
+    };
+    static const QuickCh kChannels[] = {
+        {"UHF Airband Military Guard", 243.000e6, DemodMode::AM, 10000.0f},
+        {"70cm Amateur FM Calling", 433.500e6, DemodMode::NFM, 12500.0f},
+        {"ISM / Telemetry 433.920", 433.920e6, DemodMode::NFM, 12500.0f},
+        {"PMR446 Ch 1", 446.00625e6, DemodMode::NFM, 12500.0f},
+        {"PMR446 Ch 2", 446.01875e6, DemodMode::NFM, 12500.0f},
+        {"PMR446 Ch 3", 446.03125e6, DemodMode::NFM, 12500.0f},
+        {"PMR446 Ch 4", 446.04375e6, DemodMode::NFM, 12500.0f},
+        {"PMR446 Ch 5", 446.05625e6, DemodMode::NFM, 12500.0f},
+        {"PMR446 Ch 6", 446.06875e6, DemodMode::NFM, 12500.0f},
+        {"PMR446 Ch 7", 446.08125e6, DemodMode::NFM, 12500.0f},
+        {"PMR446 Ch 8", 446.09375e6, DemodMode::NFM, 12500.0f},
+        {"FRS / GMRS Ch 1", 462.5625e6, DemodMode::NFM, 12500.0f},
+        {"ISM 868.300 MHz", 868.300e6, DemodMode::NFM, 12500.0f},
+    };
+
+    const float listW = 340.0f;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    ImGui::BeginChild("uhf_tuner", ImVec2(std::max(320.0f, avail.x - listW - 8.0f), avail.y), true);
+    ImGui::TextDisabled("UHF (300 - 1700 MHz)");
+    for (int i = 0; i < 7; ++i) {
+        if (i != 0 && i != 3 && i != 6) ImGui::SameLine();
+        ImGui::PushID(i);
+        const bool on = uhfPreset_ == i;
+        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.34f, 0.44f, 1));
+        if (ImGui::Button(kBands[i].label)) {
+            uhfPreset_ = i;
+            uhfHz_ = kBands[i].defaultHz;
+            auto cfg = radio_.demod();
+            cfg.mode = kBands[i].mode;
+            cfg.bandwidthHz = kBands[i].bwHz;
+            radio_.setDemod(cfg);
+            radio_.setDirectSampling(DirectSampling::Disabled);
+            radio_.setVfo(uhfHz_, true);
+        }
+        if (on) ImGui::PopStyleColor();
+        ImGui::PopID();
+    }
+
+    auto cfg = radio_.demod();
+    const char* modes[] = {"NFM", "AM", "WFM"};
+    int modeIdx = cfg.mode == DemodMode::AM ? 1 : cfg.mode == DemodMode::WFM ? 2 : 0;
+    ImGui::SetNextItemWidth(90);
+    if (ImGui::Combo("Mode", &modeIdx, modes, 3)) {
+        cfg.mode = modeIdx == 1 ? DemodMode::AM : modeIdx == 2 ? DemodMode::WFM : DemodMode::NFM;
+        cfg.bandwidthHz = defaultBandwidth(cfg.mode);
+        radio_.setDemod(cfg);
+    }
+    ImGui::SameLine();
+    bool squelch = cfg.squelchEnabled;
+    if (ImGui::Checkbox("Squelch", &squelch)) {
+        cfg.squelchEnabled = squelch;
+        radio_.setDemod(cfg);
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120);
+    if (ImGui::SliderFloat("##uhf_sql", &cfg.squelchDb, -90.0f, -20.0f, "%.0f dB")) radio_.setDemod(cfg);
+
+    if (fontVfo_) ImGui::PushFont(fontVfo_);
+    ImGui::Text("%.4f", radio_.vfoHz() / 1e6);
+    if (fontVfo_) ImGui::PopFont();
+    ImGui::SameLine();
+    ImGui::TextUnformatted("MHz");
+    if (radio_.vfoHz() >= 225.0e6 && radio_.vfoHz() <= 1700.0e6) uhfHz_ = radio_.vfoHz();
+
+    drawBroadcastControls(true, true, "Scan UHF Band");
+    ImGui::TextUnformatted("Signal");
+    drawSignalBar(radio_.signalDb());
+    const float specH = std::max(180.0f, ImGui::GetContentRegionAvail().y - 6.0f);
+    auto hit = spectrumView_.draw(radio_.spectrum(), radio_.vfoHz(), radio_.demod().bandwidthHz, radio_.demod().mode,
+                                  view_, specH);
+    if (hit.tuned) {
+        uhfHz_ = hit.tunedHz;
+        radio_.setVfo(hit.tunedHz, true);
+    }
+    if (hit.panned) radio_.setVfo(hit.tunedHz, true);
+    if (hit.wheelSteps != 0.0f) radio_.setVfo(radio_.vfoHz() + (hit.wheelSteps > 0 ? 12500.0 : -12500.0), true);
+    if (hit.bandwidthChanged) {
+        cfg.bandwidthHz = hit.bandwidthHz;
+        radio_.setDemod(cfg);
+    }
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+    ImGui::BeginChild("uhf_list_wrap", ImVec2(listW, avail.y), true);
+    ImGui::TextUnformatted("UHF Channels & Stations");
+    ImGui::BeginChild("uhf_quick_chs", ImVec2(0, 0), false);
+    for (int i = 0; i < static_cast<int>(sizeof(kChannels) / sizeof(kChannels[0])); ++i) {
+        ImGui::PushID(i);
+        char row[128];
+        std::snprintf(row, sizeof(row), "%.5f MHz  %s (%s)", kChannels[i].hz / 1e6, kChannels[i].name,
+                      demodModeName(kChannels[i].mode));
+        if (ImGui::Selectable(row, std::fabs(radio_.vfoHz() - kChannels[i].hz) < 1000.0)) {
+            uhfHz_ = kChannels[i].hz;
+            auto c = radio_.demod();
+            c.mode = kChannels[i].mode;
+            c.bandwidthHz = kChannels[i].bwHz;
+            radio_.setDemod(c);
+            radio_.setDirectSampling(DirectSampling::Disabled);
+            radio_.setVfo(kChannels[i].hz, true);
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    ImGui::EndChild();
+}
+
 void MainWindow::drawDabWorkspace() {
     drawDriverNotice();
     if (dab_.scanHits().empty()) dab_.loadSavedScan();
@@ -752,6 +1044,10 @@ void MainWindow::drawTvWorkspace() {
             if (scanStatus.scanning) {
                 if (ImGui::Button("Stop scan")) dvbt_.stopScan();
             } else if (ImGui::Button("Scan Freeview SD")) {
+#ifdef _WIN32
+                radio_.setHotplugPaused(true);
+                radio_.releaseHardware();
+#endif
                 dvbt_.startScan(false);
             }
             if (scanStatus.scanning) ImGui::ProgressBar(scanStatus.scanProgress, ImVec2(-1, 0));
@@ -852,7 +1148,13 @@ void MainWindow::drawTvWorkspace() {
         if (drivers_.switching()) ImGui::TextUnformatted("Switching to DVB-T…");
         if (!st.message.empty()) ImGui::TextWrapped("%s", st.message.c_str());
         if (!st.scanLine.empty()) ImGui::TextWrapped("%s", st.scanLine.c_str());
+#ifdef _WIN32
+        if (!drivers_.frontendPresent() && !drivers_.switching()) {
+            if (ImGui::Button("Launch Zadig (Install WinUSB Driver)")) requestSdrDriver();
+        }
+#else
         if (!drivers_.frontendPresent() && !drivers_.switching() && ImGui::Button("Switch to DVB-T")) requestDvbDriver();
+#endif
     } else {
         ImGui::Text("Analogue  %.3f MHz   %s", analog_.visionHz() / 1e6, analog_.locked() ? "locked" : "searching");
     }
@@ -888,10 +1190,29 @@ void MainWindow::drawRfScannerWorkspace() {
     ImGui::SetNextItemWidth(120);
     if (ImGui::SliderFloat("##sql", &cfg.squelchDb, -90.0f, -20.0f, "%.0f dB")) radio_.setDemod(cfg);
     drawSmeter(radio_.signalDb(), radio_.squelchOpen());
-    const float spectrumH = std::max(220.0f, ImGui::GetContentRegionAvail().y - 150.0f);
+    if (!rfScanStatus_.empty()) {
+        ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.62f, 1.0f), "%s", rfScanStatus_.c_str());
+    }
+    const float spectrumH = std::max(220.0f, ImGui::GetContentRegionAvail().y - 165.0f);
     auto hit = spectrumView_.draw(radio_.spectrum(), radio_.vfoHz(), radio_.demod().bandwidthHz, radio_.demod().mode, view_,
                                   spectrumH);
-    if (hit.tuned) radio_.setVfo(hit.tunedHz, true);
+    if (hit.tuned) {
+        const bool wasSweeping = explorer_.running() && !explorer_.paused();
+        if (explorer_.running()) explorer_.pause();
+        if (!radio_.hardwareConnected() && !sdrDriverHeld()) radio_.autoConnect();
+        radio_.setDirectSampling(hit.tunedHz < 24.0e6 ? DirectSampling::QBranch : DirectSampling::Disabled);
+        radio_.setVfo(hit.tunedHz, true);
+        char msg[128];
+        std::snprintf(msg, sizeof(msg), "Tuned to %.4f MHz%s", hit.tunedHz / 1e6,
+                      wasSweeping ? " (sweep paused)" : "");
+        rfScanStatus_ = msg;
+    }
+    if (hit.panned) radio_.setVfo(hit.tunedHz, true);
+    if (hit.wheelSteps != 0.0f) radio_.setVfo(radio_.vfoHz() + (hit.wheelSteps > 0 ? 12500.0 : -12500.0), true);
+    if (hit.bandwidthChanged) {
+        cfg.bandwidthHz = hit.bandwidthHz;
+        radio_.setDemod(cfg);
+    }
     if (ImGui::CollapsingHeader("Digital Decoders")) {
         auto toggles = radio_.decoderToggles();
         if (ImGui::Checkbox("RDS", &toggles.rds)) radio_.setDecoderToggles(toggles);
@@ -1151,6 +1472,19 @@ void MainWindow::drawStatusWorkspace() {
     for (const auto& device : devices) {
         ImGui::BulletText("%s  %s  serial %s", device.manufacturer.c_str(), device.product.c_str(), device.serial.c_str());
     }
+#ifdef _WIN32
+    if (devices.empty() && (drivers_.donglePresent() || drivers_.frontendPresent())) {
+        ImGui::BulletText("Dongle present  ·  %s",
+                          drivers_.libusbReady() ? "WinUSB (unified SDR + DVB-T)"
+                                                 : (drivers_.kernelDriverActive() ? "Windows BDA DVB-T driver" : "Windows USB driver"));
+    }
+    ImGui::Text("Driver  %s", drivers_.libusbReady()
+                                  ? "WinUSB (unified SDR + DVB-T)"
+                                  : (drivers_.kernelDriverActive() ? "Windows BDA (DVB-T fallback)" : "WinUSB / not bound"));
+    ImGui::TextWrapped("%s", drivers_.status().c_str());
+    if (ImGui::Button("Launch Zadig (Install WinUSB Driver)")) requestSdrDriver();
+    ImGui::TextDisabled("WinUSB (via Zadig) is the only driver needed — powers both Radio/SDR and DVB-T Freeview SD TV.");
+#else
     if (devices.empty() && (drivers_.donglePresent() || drivers_.frontendPresent())) {
         ImGui::BulletText("Dongle present  ·  tuner held by %s",
                           drivers_.frontendPresent() || drivers_.dvbHoldsDongle() ? "dvb_usb_rtl28xxu" : "kernel driver");
@@ -1161,6 +1495,7 @@ void MainWindow::drawStatusWorkspace() {
     ImGui::SameLine();
     if (ImGui::Button("Reattach DVB driver")) requestDvbDriver();
     ImGui::TextDisabled("Driver handoff stays in-process. No password prompt.");
+#endif
 
     ImGui::Separator();
     ImGui::TextUnformatted("Region");

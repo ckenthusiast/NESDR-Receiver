@@ -45,3 +45,4 @@ void test_tv();
 void test_quick_list();
 void test_rf_explorer();
 void test_workspace();
+void test_rtl2832u_usb_dvbt();

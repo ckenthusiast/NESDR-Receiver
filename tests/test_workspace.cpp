@@ -9,7 +9,11 @@
 void test_workspace() {
     using namespace nesdr;
 
-    check(kWorkspaceCount == 9, "the ribbon has nine workspaces");
+    check(kWorkspaceCount == 11, "the ribbon has eleven workspaces");
+    check(std::string(workspaceLabel(Workspace::Vhf)) == "VHF", "VHF broadcast workspace has VHF label");
+    check(std::string(workspaceLabel(Workspace::Uhf)) == "UHF", "UHF broadcast workspace has UHF label");
+    check(workspaceFromId("VHF") == Workspace::Vhf && workspaceFromId("UHF") == Workspace::Uhf, "VHF and UHF workspace ids round-trip");
+    check(workspaceNeedsDongle(Workspace::Vhf) && workspaceNeedsDongle(Workspace::Uhf), "VHF and UHF workspaces need the dongle");
     check(std::string(workspaceLabel(Workspace::Fm)) == "FM", "FM is the first broadcast workspace");
     check(std::string(workspaceLabel(Workspace::Am)) == "AM / MW / LW", "AM workspace keeps the MW/LW label");
     check(std::string(workspaceLabel(Workspace::RfScanner)) == "RF Scanner", "RF Scanner is the explore workspace");

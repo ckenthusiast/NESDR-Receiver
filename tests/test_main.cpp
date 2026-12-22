@@ -34,6 +34,7 @@ int main() {
     test_quick_list();
     test_rf_explorer();
     test_workspace();
+    test_rtl2832u_usb_dvbt();
 
     std::cout << "Checks: " << g_checks << "  Failures: " << g_failures << "\n";
     return g_failures == 0 ? 0 : 1;

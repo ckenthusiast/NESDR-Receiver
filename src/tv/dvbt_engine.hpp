@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -16,6 +17,11 @@
 #endif
 
 namespace nesdr {
+
+#ifdef _WIN32
+class Rtl2832uUsbDvbt;
+class WinBdaTuner;
+#endif
 
 struct DvbtRfChannel {
     int channel = 0;
@@ -113,6 +119,9 @@ private:
     void scanLoop(bool includeVhf);
     void playbackLoop();
     void decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool loopFile);
+#ifdef _WIN32
+    void decodeLoopWin(uint16_t serviceId);
+#endif
     void reapPopOut();
     void stopPopOut();
     bool tuneHardware(const DvbtRfChannel& ch, bool forScan);
@@ -147,6 +156,12 @@ private:
     int dvrFd_ = -1;
     std::atomic<pid_t> ffmpegPid_{-1};
     std::atomic<pid_t> popPid_{-1};
+#elif defined(_WIN32)
+    mutable std::mutex hwMu_;
+    std::unique_ptr<Rtl2832uUsbDvbt> usbTuner_;
+    std::unique_ptr<WinBdaTuner> winTuner_;
+    bool usingUsbTuner_ = false;
+    std::atomic<void*> winFfmpegProc_{nullptr};
 #endif
 };
 

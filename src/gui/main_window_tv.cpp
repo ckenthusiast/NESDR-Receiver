@@ -86,11 +86,18 @@ void MainWindow::retryPendingTvChannel() {
 
 void MainWindow::enterDvbtMode() {
     analog_.leave();
+    dab_.leave();
     drivers_.refresh();
+#ifndef _WIN32
     const bool hardwarePath = radio_.hardwareConnected() || drivers_.frontendPresent() || drivers_.donglePresent();
     if (hardwarePath && !drivers_.frontendPresent()) {
         requestDvbDriver();
     }
+#else
+    // Unified WinUSB handoff: release librtlsdr so Rtl2832uUsbDvbt can open the same dongle directly.
+    radio_.setHotplugPaused(true);
+    radio_.releaseHardware();
+#endif
     dvbt_.enter();
     tvTabEntered_ = true;
 }
@@ -98,12 +105,20 @@ void MainWindow::enterDvbtMode() {
 void MainWindow::leaveDvbtMode() {
     dvbt_.leave();
     dvbtSwitchPending_ = false;
+#ifndef _WIN32
     if (drivers_.frontendPresent() || drivers_.dvbtMode() || drivers_.kernelDriverActive()) {
         requestSdrDriver();
     } else {
         radio_.setHotplugPaused(false);
         if (!radio_.running() && radio_.sourceKind() != SourceKind::IqFile) radio_.autoConnect();
     }
+#else
+    drivers_.refresh();
+    radio_.setHotplugPaused(false);
+    if (!drivers_.kernelDriverActive() && !radio_.running() && radio_.sourceKind() != SourceKind::IqFile) {
+        radio_.autoConnect();
+    }
+#endif
 }
 
 void MainWindow::enterAnalogMode() {
@@ -160,22 +175,46 @@ void MainWindow::drawTvTab() {
     if (tvMode_ == 0) {
         const DvbtStatus st = dvbt_.status();
         if (!drivers_.frontendPresent()) {
+#ifdef _WIN32
+            ImGui::TextWrapped("%s", drivers_.donglePresent()
+                                         ? "Install the WinUSB driver with Zadig to receive both SDR and Freeview SD TV"
+                                         : "Connect NESDR SMArt v5 to receive DVB-T");
+#else
             ImGui::TextWrapped("%s", radio_.devices().rtlDeviceCount() > 0 || drivers_.donglePresent()
                                          ? "Switch to the DVB-T driver to receive Freeview SD"
                                          : "Connect NESDR SMArt v5 to receive DVB-T");
+#endif
         }
         ImGui::TextWrapped("Driver  %s", drivers_.status().c_str());
         if (drivers_.switching()) ImGui::TextUnformatted("Switching to DVB-T…");
+#ifdef _WIN32
+        if (!drivers_.switching() && !drivers_.frontendPresent()) {
+            if (ImGui::Button("Launch Zadig (Install WinUSB Driver)")) requestSdrDriver();
+        }
+#else
         if (!drivers_.frontendPresent() && (radio_.devices().rtlDeviceCount() > 0 || drivers_.donglePresent())) {
             if (!drivers_.switching() && ImGui::Button("Switch to DVB-T")) requestDvbDriver();
         }
+#endif
 
         if (st.scanning) {
             if (ImGui::Button("Stop scan")) dvbt_.stopScan();
         } else {
-            if (ImGui::Button("Scan UK Freeview SD (Ch 21–60)")) dvbt_.startScan(false);
+            if (ImGui::Button("Scan UK Freeview SD (Ch 21–60)")) {
+#ifdef _WIN32
+                radio_.setHotplugPaused(true);
+                radio_.releaseHardware();
+#endif
+                dvbt_.startScan(false);
+            }
             ImGui::SameLine();
-            if (ImGui::Button("Scan VHF + UHF")) dvbt_.startScan(true);
+            if (ImGui::Button("Scan VHF + UHF")) {
+#ifdef _WIN32
+                radio_.setHotplugPaused(true);
+                radio_.releaseHardware();
+#endif
+                dvbt_.startScan(true);
+            }
         }
         if (st.scanning || st.scanProgress > 0.0f) {
             ImGui::ProgressBar(st.scanProgress, ImVec2(-1, 0));

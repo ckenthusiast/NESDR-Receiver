@@ -2,6 +2,11 @@
 
 #include "tv/dvb_paths.hpp"
 
+#ifdef _WIN32
+#include "tv/rtl2832u_usb_dvbt.hpp"
+#include "tv/win_bda_tuner.hpp"
+#endif
+
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -217,11 +222,35 @@ void DriverManager::refresh() {
             setStatus("SDR driver  ·  librtlsdr");
         }
     }
+#elif defined(_WIN32)
+    const bool usbReady = rtl2832uUsbDevicePresent();
+    const bool bdaReady = !usbReady && winBdaTunerPresent();
+    frontendPresent_ = usbReady || bdaReady;
+    moduleLoaded_ = frontendPresent_;
+    libusbReady_ = usbReady;
+    kernelActive_ = bdaReady;
+    if (!switching_.load()) {
+        if (usbReady) {
+            dvbtMode_ = false;
+            setStatus("WinUSB ready (unified SDR + DVB-T)");
+        } else if (bdaReady) {
+            dvbtMode_ = true;
+            const std::string name = winBdaPreferredTunerName();
+            setStatus(name.empty() ? "Windows DVB-T BDA fallback" : ("Windows DVB-T BDA fallback  ·  " + name));
+        } else {
+            dvbtMode_ = false;
+            if (winRtlUsbDevicePresent()) {
+                setStatus("NESDR detected — launch Zadig to install WinUSB (SDR + DVB-T)");
+            } else {
+                setStatus("No NESDR dongle connected");
+            }
+        }
+    }
 #else
     moduleLoaded_ = false;
     frontendPresent_ = false;
     libusbReady_ = false;
-    setStatus("Windows needs WinUSB (Zadig) for SDR and the vendor BDA driver for DVB-T");
+    setStatus("DVB-T driver switching is unavailable on this platform");
 #endif
 }
 
@@ -234,6 +263,8 @@ bool DriverManager::donglePresent() const {
         return true;
     });
     return found;
+#elif defined(_WIN32)
+    return winRtlUsbDevicePresent();
 #else
     return false;
 #endif
@@ -376,9 +407,23 @@ void DriverManager::runSwitch(bool toDvbt) {
         if (!frontendPresent_) setStatus("SDR driver  ·  librtlsdr");
         else setStatus("DVB-T driver is still holding the dongle");
     }
+#elif defined(_WIN32)
+    std::string msg;
+    if (toDvbt && rtl2832uUsbDevicePresent(true)) {
+        setStatus("WinUSB ready (unified SDR + DVB-T)");
+    } else if (toDvbt && !winRtlUsbDevicePresent(true) && !winBdaTunerPresent(true)) {
+        setStatus("No NESDR dongle connected — plug in NESDR SMArt v5 and install WinUSB (Zadig)");
+    } else if (winLaunchDriverHelper("drivers\\zadig.exe", false, msg)) {
+        setStatus("Opened Zadig — select Bulk-In Interface 0 (0BDA:2838) and install WinUSB (SDR + DVB-T)");
+    } else {
+        setStatus(msg + " — run Zadig to install WinUSB for both SDR and DVB-T");
+    }
+    rtl2832uUsbDevicePresent(true);
+    winBdaTunerPresent(true);
+    winRtlUsbDevicePresent(true);
 #else
     (void)toDvbt;
-    setStatus("Windows requires switching between WinUSB (Zadig) for SDR and the vendor BDA driver for DVB-T");
+    setStatus("Driver switching is unavailable on this platform");
 #endif
     switching_ = false;
 }

@@ -425,15 +425,23 @@ bool MainWindow::sdrDriverHeld() const {
 
 void MainWindow::drawDriverNotice() {
     if (workspace_ != Workspace::Fm && workspace_ != Workspace::Am && workspace_ != Workspace::Sw &&
+        workspace_ != Workspace::Vhf && workspace_ != Workspace::Uhf &&
         workspace_ != Workspace::Dab && workspace_ != Workspace::RfScanner) {
         return;
     }
     if (!sdrDriverHeld() && !drivers_.switching()) return;
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));
+#ifdef _WIN32
+    ImGui::TextWrapped("%s", drivers_.switching() ? "Opening Zadig…"
+                                                  : "Windows BDA DVB-T driver is currently active — use Zadig to switch to WinUSB for SDR");
+    ImGui::PopStyleColor();
+    if (!drivers_.switching() && ImGui::Button("Launch Zadig (WinUSB SDR)")) requestSdrDriver();
+#else
     ImGui::TextWrapped("%s", drivers_.switching() ? "Switching the NESDR to SDR…"
                                                   : "DVB-T driver is currently active — switching back to SDR");
     ImGui::PopStyleColor();
     if (!drivers_.switching() && ImGui::Button("Switch to SDR")) requestSdrDriver();
+#endif
     ImGui::Separator();
 }
 
@@ -460,10 +468,13 @@ void MainWindow::tick() {
         radio_.setHotplugPaused(true);
         return;
     }
-    // A freshly plugged dongle is often claimed by dvb_usb_rtl28xxu. Detach it
-    // in-process so SDR/DAB can open the device.
+    // A freshly plugged dongle is often claimed by dvb_usb_rtl28xxu on Linux.
+    // Detach it in-process so SDR/DAB can open the device. On Windows, show the
+    // driver notice instead of auto-launching Zadig.
     if (sdrDriverHeld()) {
+#ifndef _WIN32
         requestSdrDriver();
+#endif
         return;
     }
     radio_.setHotplugPaused(false);
@@ -781,8 +792,12 @@ void MainWindow::enterDabTab() {
     if (explorerOwnsDongle()) return;
     dab_.loadSavedScan();
     if (dabTabEntered_ && dab_.active()) return;
+#ifndef _WIN32
     if (sdrDriverHeld() && !drivers_.switching()) requestSdrDriver();
     else if (!drivers_.switching() && !radio_.hardwareConnected()) radio_.autoConnect();
+#else
+    if (!sdrDriverHeld() && !drivers_.switching() && !radio_.hardwareConnected()) radio_.autoConnect();
+#endif
     dab_.enter();
     dabTabEntered_ = true;
 }

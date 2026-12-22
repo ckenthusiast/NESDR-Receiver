@@ -110,6 +110,8 @@ set(NESDR_CORE_SOURCES
   src/tv/quick_list.cpp
   src/tv/mpeg_ts.cpp
   src/tv/dvbt_engine.cpp
+  src/tv/rtl2832u_usb_dvbt.cpp
+  src/tv/win_bda_tuner.cpp
   src/tv/analog_tv.cpp
   src/explorer/rf_explorer_db.cpp
   src/explorer/rf_explorer_engine.cpp
@@ -138,7 +140,13 @@ if(NESDR_HAS_RTLSDR)
 endif()
 
 if(WIN32)
-  target_link_libraries(nesdr_core PUBLIC winmm winhttp)
+  set(LIBUSB_WIN_DIR "/workspace/nesdr-win-build/libusb-win" CACHE PATH "Static libusb-1.0 prefix for MinGW-w64")
+  if(EXISTS "${LIBUSB_WIN_DIR}/lib/libusb-1.0.a")
+    target_include_directories(nesdr_core PRIVATE "${LIBUSB_WIN_DIR}/include")
+    target_compile_definitions(nesdr_core PRIVATE NESDR_HAS_LIBUSB=1)
+    target_link_libraries(nesdr_core PUBLIC "${LIBUSB_WIN_DIR}/lib/libusb-1.0.a")
+  endif()
+  target_link_libraries(nesdr_core PUBLIC winmm winhttp ole32 oleaut32 strmiids uuid shell32 setupapi)
 else()
   target_link_libraries(nesdr_core PUBLIC ${CMAKE_DL_LIBS})
 endif()
@@ -295,6 +303,7 @@ if(NESDR_BUILD_TESTS)
     tests/test_quick_list.cpp
     tests/test_rf_explorer.cpp
     tests/test_workspace.cpp
+    tests/test_rtl2832u_usb_dvbt.cpp
     tests/test_main.cpp
   )
   add_executable(nesdr_tests ${NESDR_TEST_SOURCES})

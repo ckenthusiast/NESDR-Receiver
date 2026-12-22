@@ -316,7 +316,12 @@ SpectrumInteraction SpectrumView::draw(const SpectrumFrame& frame, double vfoHz,
     if (specHover) {
         const float mx = ImGui::GetIO().MousePos.x;
         const double hz = xToHz(mx, plotX0, plotX1, frame, state);
-        dl->AddLine(ImVec2(mx, plotY0), ImVec2(mx, plotY1), IM_COL32(200, 200, 200, 80));
+        dl->AddLine(ImVec2(mx, plotY0), ImVec2(mx, plotY1), IM_COL32(220, 230, 240, 120));
+        if (dragEdge == 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+            ImGui::BeginTooltip();
+            ImGui::Text("%.4f MHz  (click to tune)", hz / 1e6);
+            ImGui::EndTooltip();
+        }
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             dragEdge = 0;
             if (std::fabs(mx - xLo) <= 6.0f) dragEdge = -1;
@@ -380,6 +385,12 @@ SpectrumInteraction SpectrumView::draw(const SpectrumFrame& frame, double vfoHz,
     if (wfHover) {
         const float mx = ImGui::GetIO().MousePos.x;
         const double hz = xToHz(mx, plotX0, plotX1, frame, state);
+        dl->AddLine(ImVec2(mx, w0.y), ImVec2(mx, w1.y), IM_COL32(220, 230, 240, 120));
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+            ImGui::BeginTooltip();
+            ImGui::Text("%.4f MHz  (click to tune)", hz / 1e6);
+            ImGui::EndTooltip();
+        }
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
             (ImGui::IsMouseDown(ImGuiMouseButton_Left) && ImGui::GetIO().MouseDelta.x != 0.0f)) {
             hit.tuned = true;

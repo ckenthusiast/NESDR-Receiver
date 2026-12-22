@@ -33,7 +33,8 @@ void test_quick_list() {
     if (!drivers.frontendPresent() && !drivers.donglePresent()) {
         check(dvbStatus.find("No NESDR dongle connected") != std::string::npos ||
                   dvbStatus.find("dvb_usb_rtl28xxu kernel module is not loaded") != std::string::npos ||
-                  dvbStatus.find("DVB-T frontend did not appear") != std::string::npos,
+                  dvbStatus.find("DVB-T frontend did not appear") != std::string::npos ||
+                  dvbStatus.find("WinUSB (Zadig)") != std::string::npos,
               "DVB-T switch without hardware reports a clear error");
     }
 

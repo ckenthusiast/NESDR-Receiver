@@ -137,20 +137,50 @@ void MainWindow::drawExplorerOverview() {
             const double t = std::clamp(static_cast<double>((mx - origin.x) / std::max(1.0f, avail.x)), 0.0, 1.0);
             const double hz = overview.startHz + t * (overview.endHz - overview.startHz);
             const int bin = std::clamp(static_cast<int>(t * (bins - 1)), 0, bins - 1);
+            draw->AddLine(ImVec2(mx, origin.y + 2.0f), ImVec2(mx, maxp.y - 2.0f), IM_COL32(230, 238, 248, 150), 1.0f);
+
+            const RfExplorerSignal* nearSig = nullptr;
+            float bestPx = 10.0f;
+            for (const auto& signal : signals) {
+                const float px = std::fabs(xFor(signal.peakHz) - mx);
+                if (px <= bestPx) {
+                    bestPx = px;
+                    nearSig = &signal;
+                }
+            }
+
             ImGui::BeginTooltip();
-            ImGui::Text("%.4f MHz", hz / 1e6);
+            if (nearSig) {
+                ImGui::Text("Click to tune to %s (%.4f MHz, %s)",
+                            nearSig->name.empty() ? "Signal" : nearSig->name.c_str(),
+                            nearSig->peakHz / 1e6,
+                            nearSig->recommendedMode.empty() ? "NFM" : nearSig->recommendedMode.c_str());
+            } else {
+                ImGui::Text("Click to tune to %.4f MHz", hz / 1e6);
+            }
             ImGui::Text("Max-hold %.1f dB   Average %.1f dB", overview.maxHoldDb[static_cast<size_t>(bin)],
                         bin < static_cast<int>(overview.averageDb.size()) ? overview.averageDb[static_cast<size_t>(bin)]
                                                                           : -140.0f);
             ImGui::EndTooltip();
+
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                double best = 1.0e18;
-                for (const auto& signal : signals) {
-                    const double delta = std::fabs(signal.peakHz - hz);
-                    if (delta < best) {
-                        best = delta;
-                        explorerSelected_ = signal.id;
+                if (nearSig) {
+                    explorerSelected_ = nearSig->id;
+                    tuneExplorerSignal(*nearSig);
+                } else {
+                    RfExplorerSignal clicked;
+                    clicked.peakHz = hz;
+                    if (hz >= 87.5e6 && hz <= 108.0e6) {
+                        clicked.recommendedMode = "WFM";
+                        clicked.recommendedBandwidthHz = 180000.0f;
+                    } else if ((hz >= 108.0e6 && hz <= 137.0e6) || (hz >= 225.0e6 && hz <= 400.0e6) || hz < 30.0e6) {
+                        clicked.recommendedMode = "AM";
+                        clicked.recommendedBandwidthHz = 10000.0f;
+                    } else {
+                        clicked.recommendedMode = "NFM";
+                        clicked.recommendedBandwidthHz = 12500.0f;
                     }
+                    tuneExplorerSignal(clicked);
                 }
             }
         }
@@ -231,7 +261,17 @@ void MainWindow::drawExplorerInspector() {
 }
 
 void MainWindow::tuneExplorerSignal(const RfExplorerSignal& signal) {
+    const bool wasRunning = explorer_.running() && !explorer_.paused();
     if (explorer_.running()) explorer_.pause();
+    char msg[160];
+    if (!signal.name.empty()) {
+        std::snprintf(msg, sizeof(msg), "Tuned to %s (%.4f MHz)%s", signal.name.c_str(), signal.peakHz / 1e6,
+                      wasRunning ? " (sweep paused)" : "");
+    } else {
+        std::snprintf(msg, sizeof(msg), "Tuned to %.4f MHz%s", signal.peakHz / 1e6,
+                      wasRunning ? " (sweep paused)" : "");
+    }
+    rfScanStatus_ = msg;
     // The worker releases the dongle on pause. Reconnect on the next ticks.
     explorerTunePending_ = true;
     pendingExplorerTune_ = signal;
@@ -308,7 +348,10 @@ void MainWindow::drawExplorerTab() {
     }
 
     ImGui::Separator();
-    ImGui::TextUnformatted("Max-hold / average spectrum");
+    if (!rfScanStatus_.empty()) {
+        ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.62f, 1.0f), "%s", rfScanStatus_.c_str());
+    }
+    ImGui::TextUnformatted("Max-hold / average spectrum (click anywhere or any finding below to tune in)");
     drawExplorerOverview();
 
     ImGui::SetNextItemWidth(180);
@@ -421,7 +464,14 @@ void MainWindow::drawExplorerTab() {
                     const bool selected = explorerSelected_ == row.id;
                     char freq[32];
                     std::snprintf(freq, sizeof(freq), "%.4f", row.peakHz / 1e6);
-                    if (ImGui::Selectable(freq, selected, ImGuiSelectableFlags_SpanAllColumns)) explorerSelected_ = row.id;
+                    if (ImGui::Selectable(freq, selected, ImGuiSelectableFlags_SpanAllColumns)) {
+                        explorerSelected_ = row.id;
+                        tuneExplorerSignal(row);
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("Click to tune to %.4f MHz (%s)", row.peakHz / 1e6,
+                                          row.recommendedMode.empty() ? "NFM" : row.recommendedMode.c_str());
+                    }
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(row.name.c_str());
                     ImGui::TableNextColumn();

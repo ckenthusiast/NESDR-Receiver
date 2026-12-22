@@ -47,6 +47,8 @@ private:
     void drawFmWorkspace();
     void drawAmWorkspace();
     void drawSwWorkspace();
+    void drawVhfWorkspace();
+    void drawUhfWorkspace();
     void drawDabWorkspace();
     void drawTvWorkspace();
     void drawRfScannerWorkspace();
@@ -275,6 +277,11 @@ private:
     bool explorerTunePending_ = false;
     RfExplorerSignal pendingExplorerTune_{};
     std::string explorerExportStatus_;
+    std::string rfScanStatus_;
+    double vhfHz_ = 145.500e6;
+    double uhfHz_ = 446.00625e6;
+    int vhfPreset_ = 1;
+    int uhfPreset_ = 3;
 };
 
 }  // namespace nesdr

@@ -184,6 +184,7 @@ void test_rf_explorer() {
     check(loaded.exportCsv(csv), "CSV export writes a file");
     std::ifstream csvIn(csv);
     std::string csvText((std::istreambuf_iterator<char>(csvIn)), std::istreambuf_iterator<char>());
+    csvIn.close();
     check(csvText.find("frequency_hz") != std::string::npos && csvText.find("Garden sensor") != std::string::npos,
           "CSV export includes headers and identified signals");
     check(loaded.exportJson(dir / "export.json"), "JSON export writes a file");

@@ -8,15 +8,17 @@ enum class Workspace {
     Fm = 0,
     Am = 1,
     Sw = 2,
-    Dab = 3,
-    Tv = 4,
-    RfScanner = 5,
-    Database = 6,
-    Recordings = 7,
-    Status = 8
+    Vhf = 3,
+    Uhf = 4,
+    Dab = 5,
+    Tv = 6,
+    RfScanner = 7,
+    Database = 8,
+    Recordings = 9,
+    Status = 10
 };
 
-constexpr int kWorkspaceCount = 9;
+constexpr int kWorkspaceCount = 11;
 
 const char* workspaceId(Workspace workspace);
 const char* workspaceLabel(Workspace workspace);
