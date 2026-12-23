@@ -13,7 +13,11 @@
 void test_workspace() {
     using namespace nesdr;
 
-    check(kWorkspaceCount == 11, "the ribbon has eleven workspaces");
+    check(kWorkspaceCount == 12, "the ribbon has twelve workspaces");
+    check(std::string(workspaceLabel(Workspace::Ham)) == "HAM Radio", "HAM workspace has the HAM Radio label");
+    check(workspaceFromId("HAM") == Workspace::Ham && workspaceFromId("HAM Radio") == Workspace::Ham,
+          "HAM workspace ids round-trip");
+    check(workspaceNeedsDongle(Workspace::Ham), "HAM workspace needs the dongle");
     check(std::string(workspaceLabel(Workspace::Vhf)) == "VHF", "VHF broadcast workspace has VHF label");
     check(std::string(workspaceLabel(Workspace::Uhf)) == "UHF", "UHF broadcast workspace has UHF label");
     check(workspaceFromId("VHF") == Workspace::Vhf && workspaceFromId("UHF") == Workspace::Uhf, "VHF and UHF workspace ids round-trip");

@@ -16,11 +16,12 @@ void DecoderHub::setFrequency(double hz, DemodMode mode) {
         pocsag_.reset();
         rtty_.reset();
         adsb_.reset();
+        ft8_.reset();
         rds_.reset();
         lastRds_.clear();
         lastCw_.clear();
         lastRtty_.clear();
-        aprsSeen_ = pocsagSeen_ = adsbSeen_ = 0;
+        aprsSeen_ = pocsagSeen_ = adsbSeen_ = ft8Seen_ = 0;
     }
     freqHz_ = hz;
     mode_ = mode;
@@ -29,6 +30,14 @@ void DecoderHub::setFrequency(double hz, DemodMode mode) {
 void DecoderHub::setToggles(const DecoderToggles& t) {
     std::lock_guard<std::mutex> lock(mu_);
     toggles_ = t;
+}
+
+void DecoderHub::setHamReceive(bool on) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (hamReceive_ == on) return;
+    hamReceive_ = on;
+    ft8_.reset();
+    ft8Seen_ = 0;
 }
 
 void DecoderHub::setLevels(float snrDb, float strengthDb) {
@@ -46,7 +55,15 @@ bool DecoderHub::want(const char* protocol) const {
     else if (p == "POCSAG") enabled = toggles_.pocsag;
     else if (p == "RTTY") enabled = toggles_.rtty;
     else if (p == "ADS-B") enabled = toggles_.adsb;
+    else if (p == "FT8") enabled = toggles_.ft8;
     if (!enabled) return false;
+    if (p == "FT8") return hamReceive_ && mode_ == DemodMode::USB;
+    if (hamReceive_) {
+        if (p == "CW") return mode_ == DemodMode::CW || mode_ == DemodMode::USB || mode_ == DemodMode::LSB;
+        if (p == "APRS") return mode_ == DemodMode::NFM;
+        if (p == "RTTY") return mode_ == DemodMode::USB || mode_ == DemodMode::LSB;
+        if (p == "RDS" || p == "POCSAG" || p == "ADS-B") return false;
+    }
     if (!toggles_.autoDetect) return true;
     if (p == "RDS") return mode_ == DemodMode::WFM && freqHz_ >= 87.5e6 && freqHz_ <= 108.0e6;
     if (p == "CW") return mode_ == DemodMode::CW || nearHz(freqHz_, 7.030e6, 6000.0) || nearHz(freqHz_, 14.060e6, 6000.0);
@@ -129,6 +146,13 @@ void DecoderHub::pushAudio(const float* audio, size_t n, double sampleRate) {
             emit("RTTY", lastRtty_);
         }
     }
+    if (want("FT8")) {
+        ft8_.pushAudio(audio, n, sampleRate);
+        while (ft8Seen_ < ft8_.spots().size()) {
+            emit("FT8", ft8_.spots()[ft8Seen_].text);
+            ++ft8Seen_;
+        }
+    }
 }
 
 void DecoderHub::pushMpx(const float* mpx, size_t n, double sampleRate) {
@@ -184,7 +208,7 @@ void DecoderHub::clear() {
 
 bool DecoderHub::holdingDigital() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return want("CW") || want("APRS") || want("POCSAG") || want("RTTY") || want("ADS-B");
+    return want("CW") || want("APRS") || want("POCSAG") || want("RTTY") || want("ADS-B") || want("FT8");
 }
 
 std::string DecoderHub::rdsPs() const {

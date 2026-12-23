@@ -3,6 +3,7 @@
 #include "decode/adsb_decoder.hpp"
 #include "decode/aprs_decoder.hpp"
 #include "decode/cw_decoder.hpp"
+#include "decode/ft8_decoder.hpp"
 #include "decode/messages.hpp"
 #include "decode/pocsag_decoder.hpp"
 #include "decode/rtty_decoder.hpp"
@@ -23,6 +24,7 @@ struct DecoderToggles {
     bool pocsag = true;
     bool rtty = true;
     bool adsb = true;
+    bool ft8 = true;
 };
 
 class DecoderHub {
@@ -30,6 +32,8 @@ public:
     void setFrequency(double hz, DemodMode mode);
     void setToggles(const DecoderToggles& t);
     DecoderToggles toggles() const { return toggles_; }
+    void setHamReceive(bool on);
+    bool hamReceive() const { return hamReceive_; }
     void setLevels(float snrDb, float strengthDb);
 
     void pushAudio(const float* audio, size_t n, double sampleRate);
@@ -50,6 +54,7 @@ private:
 
     mutable std::mutex mu_;
     DecoderToggles toggles_{};
+    bool hamReceive_ = false;
     double freqHz_ = 100.2e6;
     DemodMode mode_ = DemodMode::WFM;
     float snrDb_ = 0.0f;
@@ -59,6 +64,7 @@ private:
     PocsagDecoder pocsag_;
     RttyDecoder rtty_;
     AdsbDecoder adsb_;
+    Ft8Decoder ft8_;
     RdsDecoder rds_;
     std::string lastRds_;
     std::string lastCw_;
@@ -66,6 +72,7 @@ private:
     size_t aprsSeen_ = 0;
     size_t pocsagSeen_ = 0;
     size_t adsbSeen_ = 0;
+    size_t ft8Seen_ = 0;
     std::vector<DecodedMessage> log_;
 };
 

@@ -272,6 +272,7 @@ bool MainWindow::init() {
         if (!session_.tvChannel.empty()) requestTvChannel(session_.tvChannel);
     } else if (!workspaceIsPassive(workspace_)) {
         applyWorkspaceTuning(workspace_);
+        radio_.setHamReceive(workspace_ == Workspace::Ham);
     }
     amStepKhz_ = radio_.region() == Region::UsNa ? 10 : 9;
     view_.dbMin = radio_.spectrumConfig().dbMin;
@@ -425,7 +426,7 @@ bool MainWindow::sdrDriverHeld() const {
 
 void MainWindow::drawDriverNotice() {
     if (workspace_ != Workspace::Fm && workspace_ != Workspace::Am && workspace_ != Workspace::Sw &&
-        workspace_ != Workspace::Vhf && workspace_ != Workspace::Uhf &&
+        workspace_ != Workspace::Vhf && workspace_ != Workspace::Uhf && workspace_ != Workspace::Ham &&
         workspace_ != Workspace::Dab && workspace_ != Workspace::RfScanner) {
         return;
     }

@@ -77,12 +77,14 @@ set(NESDR_CORE_SOURCES
   src/decode/pocsag_decoder.cpp
   src/decode/rtty_decoder.cpp
   src/decode/adsb_decoder.cpp
+  src/decode/ft8_decoder.cpp
   src/decode/decoder_hub.cpp
   src/dsp/cleanup.cpp
   src/scanner/signal_class.cpp
   src/scanner/scan_history.cpp
   src/scanner/band_sweep.cpp
   src/radio/band_plan.cpp
+  src/radio/ham_bands.cpp
   src/scanner/snr_detect.cpp
   src/scanner/seek_scan.cpp
   src/util/recording_name.cpp
@@ -121,9 +123,36 @@ set(NESDR_CORE_SOURCES
 
 add_subdirectory(third_party/welle)
 
+add_library(ft8_decode STATIC
+  third_party/ft8_lib/ft8/constants.c
+  third_party/ft8_lib/ft8/crc.c
+  third_party/ft8_lib/ft8/decode.c
+  third_party/ft8_lib/ft8/encode.c
+  third_party/ft8_lib/ft8/ldpc.c
+  third_party/ft8_lib/ft8/message.c
+  third_party/ft8_lib/ft8/text.c
+  third_party/ft8_lib/fft/kiss_fft.c
+  third_party/ft8_lib/fft/kiss_fftr.c
+  third_party/ft8_lib/common/monitor.c
+)
+target_include_directories(ft8_decode PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ft8_lib)
+target_compile_definitions(ft8_decode PRIVATE
+  kiss_fft_alloc=nesdr_ft8_kiss_fft_alloc
+  kiss_fft=nesdr_ft8_kiss_fft
+  kiss_fft_stride=nesdr_ft8_kiss_fft_stride
+  kiss_fft_cleanup=nesdr_ft8_kiss_fft_cleanup
+  kiss_fft_next_fast_size=nesdr_ft8_kiss_fft_next_fast_size
+  kiss_fftr_alloc=nesdr_ft8_kiss_fftr_alloc
+  kiss_fftr=nesdr_ft8_kiss_fftr
+  kiss_fftri=nesdr_ft8_kiss_fftri
+)
+if(NOT MSVC)
+  target_compile_options(ft8_decode PRIVATE -Wno-unused-parameter -Wno-pedantic)
+endif()
+
 add_library(nesdr_core STATIC ${NESDR_CORE_SOURCES})
 target_include_directories(nesdr_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(nesdr_core PUBLIC Threads::Threads nlohmann_json::nlohmann_json welle_dab)
+target_link_libraries(nesdr_core PUBLIC Threads::Threads nlohmann_json::nlohmann_json welle_dab ft8_decode)
 target_compile_definitions(nesdr_core PUBLIC KISSFFT)
 target_compile_definitions(nesdr_core PUBLIC NESDR_HAS_RTLSDR=${NESDR_HAS_RTLSDR})
 target_compile_definitions(nesdr_core PUBLIC NESDR_FREQDB_DIR="${NESDR_ASSET_DIR}/freqdb")
@@ -266,6 +295,7 @@ if(NESDR_BUILD_GUI)
     src/gui/main_window_quick.cpp
     src/gui/main_window_explorer.cpp
     src/gui/main_window_workspaces.cpp
+    src/gui/main_window_ham.cpp
     src/gui/stb_image_impl.cpp
   )
   target_include_directories(nesdr-receiver PRIVATE ${miniaudio_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
@@ -325,6 +355,7 @@ if(NESDR_BUILD_TESTS)
     tests/test_quick_list.cpp
     tests/test_rf_explorer.cpp
     tests/test_workspace.cpp
+    tests/test_ham.cpp
     tests/test_rtl2832u_usb_dvbt.cpp
     tests/test_main.cpp
   )

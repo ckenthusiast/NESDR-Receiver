@@ -2,6 +2,7 @@
 
 #include "dab/dab_bands.hpp"
 #include "freqdb/freq_db.hpp"
+#include "radio/ham_bands.hpp"
 #include "record/audio_player.hpp"
 #include "util/paths.hpp"
 
@@ -103,6 +104,8 @@ void MainWindow::drawRibbon() {
     ImGui::SameLine();
     ribbonButton("UHF", Workspace::Uhf, 0);
     ImGui::SameLine();
+    ribbonButton("HAM", Workspace::Ham, 0);
+    ImGui::SameLine();
     ribbonButton("DAB/DAB+", Workspace::Dab, 0);
     ImGui::SameLine();
     ribbonButton("TV", Workspace::Tv, 0);
@@ -184,6 +187,7 @@ void MainWindow::drawWorkspace() {
         case Workspace::Sw: drawSwWorkspace(); break;
         case Workspace::Vhf: drawVhfWorkspace(); break;
         case Workspace::Uhf: drawUhfWorkspace(); break;
+        case Workspace::Ham: drawHamWorkspace(); break;
         case Workspace::Dab: drawDabWorkspace(); break;
         case Workspace::Tv: drawTvWorkspace(); break;
         case Workspace::RfScanner: drawRfScannerWorkspace(); break;
@@ -199,6 +203,7 @@ void MainWindow::setWorkspace(Workspace next) {
     if (next == workspace_) return;
     noteDiagnostic(std::string("Workspace ") + workspaceLabel(next));
     if (workspaceIsPassive(next)) {
+        radio_.setHamReceive(false);
         workspace_ = next;
         sidebarTab_ = static_cast<int>(next);
         sidebarPicked_ = true;
@@ -207,6 +212,7 @@ void MainWindow::setWorkspace(Workspace next) {
     if (explorer_.running() && !explorer_.paused() && next != Workspace::RfScanner) explorer_.pause();
     if (next != Workspace::Dab && dab_.active()) leaveDabTab();
     if (next != Workspace::Tv && tvSession_) leaveTvTab();
+    radio_.setHamReceive(next == Workspace::Ham);
     workspace_ = next;
     sidebarTab_ = static_cast<int>(next);
     sidebarPicked_ = true;
@@ -301,6 +307,39 @@ void MainWindow::applyWorkspaceTuning(Workspace workspace) {
         radio_.setDemod(cfg);
     } else if (workspace == Workspace::RfScanner) {
         radio_.setDirectSampling(radio_.vfoHz() < 24.0e6 ? DirectSampling::QBranch : DirectSampling::Disabled);
+    } else if (workspace == Workspace::Ham) {
+        radio_.setHamReceive(true);
+        const auto bands = hamBandsFor(radio_.region());
+        const double hz = radio_.vfoHz();
+        const HamBand* current = hamBandForFrequency(hz, radio_.region());
+        if (!current) {
+            const HamBand* fallback = nullptr;
+            for (const auto& band : bands) {
+                if (band.name == "20m") fallback = &band;
+            }
+            if (!fallback && !bands.empty()) fallback = &bands.front();
+            if (fallback) {
+                hamBand_ = 0;
+                for (int i = 0; i < static_cast<int>(bands.size()); ++i) {
+                    if (bands[static_cast<size_t>(i)].id == fallback->id) hamBand_ = i;
+                }
+                tuneHamFrequency(fallback->defaultHz, fallback->mode, fallback->bandwidthHz);
+            }
+        } else {
+            radio_.setDirectSampling(hz < 24.0e6 ? DirectSampling::QBranch : DirectSampling::Disabled);
+            hamHz_ = hz;
+            for (int i = 0; i < static_cast<int>(bands.size()); ++i) {
+                if (bands[static_cast<size_t>(i)].name == current->name) hamBand_ = i;
+            }
+            cfg = radio_.demod();
+            if (cfg.mode != DemodMode::LSB && cfg.mode != DemodMode::USB && cfg.mode != DemodMode::CW &&
+                cfg.mode != DemodMode::AM && cfg.mode != DemodMode::NFM) {
+                cfg.mode = current->mode;
+                cfg.bandwidthHz = current->bandwidthHz;
+            }
+            cfg.squelchEnabled = cfg.mode == DemodMode::NFM;
+            radio_.setDemod(cfg);
+        }
     }
 }
 

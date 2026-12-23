@@ -14,6 +14,7 @@ const char* workspaceId(Workspace workspace) {
         case Workspace::Database: return "Database";
         case Workspace::Recordings: return "Recordings";
         case Workspace::Status: return "Status";
+        case Workspace::Ham: return "HAM";
         case Workspace::Fm:
         default: return "FM";
     }
@@ -31,6 +32,7 @@ const char* workspaceLabel(Workspace workspace) {
         case Workspace::Database: return "Database";
         case Workspace::Recordings: return "Recordings";
         case Workspace::Status: return "Status";
+        case Workspace::Ham: return "HAM Radio";
         case Workspace::Fm:
         default: return "FM";
     }
@@ -47,6 +49,7 @@ Workspace workspaceFromId(const std::string& id) {
     if (id == "Database") return Workspace::Database;
     if (id == "Recordings") return Workspace::Recordings;
     if (id == "Status") return Workspace::Status;
+    if (id == "HAM" || id == "HAM Radio") return Workspace::Ham;
     return Workspace::Fm;
 }
 

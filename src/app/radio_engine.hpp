@@ -172,6 +172,8 @@ public:
     CleanStatus cleanStatus() const;
     void setDecoderToggles(const DecoderToggles& t);
     DecoderToggles decoderToggles() const { return hub_.toggles(); }
+    void setHamReceive(bool on) { hub_.setHamReceive(on); }
+    bool hamReceive() const { return hub_.hamReceive(); }
     std::vector<DecodedMessage> decodedMessages() const { return hub_.messages(); }
     void clearDecodedMessages() { hub_.clear(); }
     void retainLatestDecodedMessages() { hub_.retainLatestPerProtocol(); }
