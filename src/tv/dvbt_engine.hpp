@@ -120,7 +120,10 @@ private:
     void playbackLoop();
     void decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool loopFile);
 #ifdef _WIN32
-    void decodeLoopWin(uint16_t serviceId);
+    void decodeLoopWin(uint16_t serviceId, bool audioOnly);
+    std::filesystem::path winPlaybackFile_;
+    uint16_t winPlaybackFileSid_ = 0;
+    bool winPlaybackFileAudioOnly_ = false;
 #endif
     void reapPopOut();
     void stopPopOut();

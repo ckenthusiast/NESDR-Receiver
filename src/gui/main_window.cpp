@@ -510,9 +510,7 @@ void MainWindow::frame() {
 
     if (!ImGui::GetIO().WantTextInput) {
         if (ImGui::IsKeyPressed(ImGuiKey_Space)) {
-            auto cfg = radio_.demod();
-            cfg.mute = !cfg.mute;
-            radio_.setDemod(cfg);
+            setSharedMute(!sharedMuted());
         }
         if (ImGui::IsKeyPressed(ImGuiKey_A)) radio_.selectVfoA();
         if (ImGui::IsKeyPressed(ImGuiKey_B)) radio_.selectVfoB();
@@ -663,8 +661,7 @@ void MainWindow::drawCockpit() {
     ImGui::SameLine();
     ImGui::SetNextItemWidth(140);
     if (ImGui::SliderFloat("Vol", &cfg.volume, 0.0f, 1.0f, "%.2f")) radio_.setDemod(cfg);
-    ImGui::SameLine();
-    if (ImGui::Checkbox("Mute", &cfg.mute)) radio_.setDemod(cfg);
+
     ImGui::SameLine();
     ImGui::SetNextItemWidth(140);
     if (ImGui::SliderFloat("SQL", &cfg.squelchDb, -100.0f, -10.0f, "%.0f")) radio_.setDemod(cfg);

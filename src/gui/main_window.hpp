@@ -76,6 +76,8 @@ private:
                                 const std::string& group);
     void noteDiagnostic(const std::string& line);
     bool ribbonButton(const char* label, Workspace workspace, int dotKind);
+    bool sharedMuted() const;
+    void setSharedMute(bool muted);
     void enterDabTab();
     void leaveDabTab();
     void enterTvTab();

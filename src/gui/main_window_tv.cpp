@@ -1,4 +1,5 @@
 #include "gui/main_window.hpp"
+#include "tv/win_bda_tuner.hpp"
 
 #include "imgui.h"
 
@@ -9,8 +10,25 @@
 
 namespace nesdr {
 
+bool MainWindow::sharedMuted() const {
+    return radio_.demod().mute;
+}
+
+void MainWindow::setSharedMute(bool muted) {
+    auto cfg = radio_.demod();
+    cfg.mute = muted;
+    radio_.setDemod(cfg);
+    dvbt_.setVolume(cfg.volume, cfg.mute);
+    analog_.setVolume(cfg.volume, cfg.mute);
+}
+
 size_t MainWindow::pullOutputAudio(float* out, size_t n) {
-    if (radio_.audioPlayer().playing()) return radio_.pullAudio(out, n);
+    const auto cfg = radio_.demod();
+    if (radio_.audioPlayer().playing()) {
+        const size_t got = radio_.pullAudio(out, n);
+        if (cfg.mute && got > 0) std::fill(out, out + got, 0.0f);
+        return got;
+    }
     size_t got = 0;
     bool external = false;
     if (tvMode_ == 0 && dvbt_.status().playing) {
@@ -21,10 +39,15 @@ size_t MainWindow::pullOutputAudio(float* out, size_t n) {
         external = true;
     } else if (dab_.active()) {
         got = dab_.pullAudio(out, n);
+        if (got > 0) {
+            const float gain = cfg.mute ? 0.0f : cfg.volume;
+            for (size_t i = 0; i < got; ++i) out[i] *= gain;
+        }
         external = true;
     } else {
         got = radio_.pullAudio(out, n);
     }
+    if (cfg.mute && got > 0) std::fill(out, out + got, 0.0f);
     if (external && got > 0 && radio_.audioRecorder().recording()) {
         radio_.audioRecorder().push(out, got, true);
     }
@@ -259,7 +282,11 @@ void MainWindow::drawTvTab() {
         ImGui::NextColumn();
         ImGui::BeginChild("tv_video", ImVec2(0, 0), false);
         ImGui::Text("Now playing  %s", st.playingName.empty() ? "—" : st.playingName.c_str());
+#ifdef _WIN32
+        if (!winFindExecutable("ffplay.exe").empty() && ImGui::Button("Pop Out (ffplay)")) dvbt_.popOut();
+#else
         if (ImGui::Button("Pop Out (ffplay)")) dvbt_.popOut();
+#endif
         std::vector<uint8_t> rgb;
         int w = 0, h = 0;
         if (dvbt_.copyFrame(rgb, w, h)) uploadTvTexture(rgb, w, h, tvTexture_, tvTexW_, tvTexH_);

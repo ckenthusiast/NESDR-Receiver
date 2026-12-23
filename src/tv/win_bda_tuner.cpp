@@ -903,7 +903,7 @@ std::string winFindExecutable(const std::string& exeName) {
     const std::wstring exeW = utf8ToWide(exeName);
     const auto local = appExeDir() / exeW;
     std::error_code ec;
-    if (std::filesystem::exists(local, ec)) return local.string();
+    if (std::filesystem::is_regular_file(local, ec)) return wideToUtf8(local.wstring());
     wchar_t found[MAX_PATH]{};
     const DWORD n = SearchPathW(nullptr, exeW.c_str(), nullptr, MAX_PATH, found, nullptr);
     if (n > 0 && n < MAX_PATH) return wideToUtf8(std::wstring(found, n));

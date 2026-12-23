@@ -95,7 +95,7 @@ void MainWindow::drawRibbon() {
     ImGui::SameLine();
     ribbonButton("FM", Workspace::Fm, 0);
     ImGui::SameLine();
-    ribbonButton("AM / MW / LW", Workspace::Am, 0);
+    ribbonButton("AM/MW/LW", Workspace::Am, 0);
     ImGui::SameLine();
     ribbonButton("SW", Workspace::Sw, 0);
     ImGui::SameLine();
@@ -103,7 +103,7 @@ void MainWindow::drawRibbon() {
     ImGui::SameLine();
     ribbonButton("UHF", Workspace::Uhf, 0);
     ImGui::SameLine();
-    ribbonButton("DAB / DAB+", Workspace::Dab, 0);
+    ribbonButton("DAB/DAB+", Workspace::Dab, 0);
     ImGui::SameLine();
     ribbonButton("TV", Workspace::Tv, 0);
 
@@ -137,6 +137,42 @@ void MainWindow::drawRibbon() {
         statusDot = 1;
     }
     ribbonButton("Status", Workspace::Status, statusDot);
+
+    // One shared Mute control visible in the same spot across every workspace
+    const bool muted = sharedMuted();
+    const char* muteLabel = muted ? "MUTED" : "Mute";
+    const float muteBtnW = 86.0f;
+    const float rightX = ImGui::GetWindowContentRegionMax().x - muteBtnW;
+    if (rightX > ImGui::GetCursorPosX() + 10.0f) {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(rightX);
+    } else {
+        ImGui::SameLine(0, 12);
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, muted ? 1.5f : 1.0f);
+    if (muted) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.14f, 0.16f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.20f, 0.22f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.68f, 0.10f, 0.12f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 0.45f, 0.45f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.14f, 0.18f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.17f, 0.21f, 0.27f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.18f, 0.24f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.34f, 0.42f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.86f, 0.90f, 0.94f, 1.0f));
+    }
+    if (ImGui::Button(muteLabel, ImVec2(muteBtnW, 30))) {
+        setSharedMute(!muted);
+    }
+    ImGui::PopStyleColor(5);
+    ImGui::PopStyleVar(2);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", muted ? "Audio is muted in all workspaces (click or press Space to unmute)"
+                                      : "Mute audio across all workspaces (Space)");
+    }
     ImGui::EndChild();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
@@ -340,15 +376,9 @@ void MainWindow::drawBroadcastControls(bool showSeek, bool showScan, const char*
         else radio_.startAudioRecording();
     }
     float volume = cfg.volume;
-    bool mute = cfg.mute;
     ImGui::SetNextItemWidth(180);
     if (ImGui::SliderFloat("Volume", &volume, 0.0f, 1.0f, "%.2f")) {
         cfg.volume = volume;
-        radio_.setDemod(cfg);
-    }
-    ImGui::SameLine();
-    if (ImGui::Checkbox("Mute", &mute)) {
-        cfg.mute = mute;
         radio_.setDemod(cfg);
     }
 }
@@ -1002,15 +1032,9 @@ void MainWindow::drawDabWorkspace() {
     drawSignalBar(st.signalDb);
     auto cfg = radio_.demod();
     float volume = cfg.volume;
-    bool mute = cfg.mute;
     ImGui::SetNextItemWidth(180);
     if (ImGui::SliderFloat("Volume", &volume, 0, 1, "%.2f")) {
         cfg.volume = volume;
-        radio_.setDemod(cfg);
-    }
-    ImGui::SameLine();
-    if (ImGui::Checkbox("Mute", &mute)) {
-        cfg.mute = mute;
         radio_.setDemod(cfg);
     }
     const bool recording = radio_.audioRecorder().recording();
@@ -1119,15 +1143,9 @@ void MainWindow::drawTvWorkspace() {
     }
     auto cfg = radio_.demod();
     float volume = cfg.volume;
-    bool mute = cfg.mute;
     ImGui::SetNextItemWidth(160);
     if (ImGui::SliderFloat("Volume", &volume, 0, 1, "%.2f")) {
         cfg.volume = volume;
-        radio_.setDemod(cfg);
-    }
-    ImGui::SameLine();
-    if (ImGui::Checkbox("Mute", &mute)) {
-        cfg.mute = mute;
         radio_.setDemod(cfg);
     }
     ImGui::SameLine();
@@ -1546,7 +1564,6 @@ void MainWindow::drawStatusWorkspace() {
     }
     auto cfg = radio_.demod();
     if (ImGui::SliderFloat("Master volume", &cfg.volume, 0.0f, 1.0f, "%.2f")) radio_.setDemod(cfg);
-    if (ImGui::Checkbox("Master mute", &cfg.mute)) radio_.setDemod(cfg);
     ImGui::Text("Recordings  %s", radio_.recordingsPath().string().c_str());
 
     ImGui::Separator();

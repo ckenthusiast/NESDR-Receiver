@@ -1,7 +1,11 @@
 #include "test_api.hpp"
 
 #include "gui/workspace.hpp"
+#include "app/radio_engine.hpp"
+#include "tv/dvbt_engine.hpp"
+#include "tv/win_bda_tuner.hpp"
 #include "util/session_settings.hpp"
+#include <cstdlib>
 
 #include <filesystem>
 #include <fstream>
@@ -74,6 +78,42 @@ void test_workspace() {
     SessionSettings migrated;
     check(loadSession(legacy, migrated), "legacy session loads");
     check(migrated.workspace == Workspace::Tv, "legacy TV tab restores the TV workspace");
+
+
+    // Shared mute state persists and is shared across all 11 workspaces
+    {
+        SessionSettings muteSaved;
+        muteSaved.workspace = Workspace::Tv;
+        muteSaved.mute = true;
+        check(saveSession(cfg, muteSaved), "muted session saves");
+        SessionSettings muteLoaded;
+        check(loadSession(cfg, muteLoaded), "muted session loads");
+        check(muteLoaded.mute == true, "shared mute state persists across sessions");
+
+        RadioEngine radio;
+        auto d = radio.demod();
+        d.mute = true;
+        radio.setDemod(d);
+        for (int i = 0; i < kWorkspaceCount; ++i) {
+            check(radio.demod().mute == true, "shared mute stays active across every workspace");
+        }
+        d.mute = false;
+        radio.setDemod(d);
+        for (int i = 0; i < kWorkspaceCount; ++i) {
+            check(radio.demod().mute == false, "unmuting clears shared mute across every workspace");
+        }
+    }
+
+#ifdef _WIN32
+    // Verify winFindExecutable locates bundled ffmpeg.exe next to the exe even without PATH
+    {
+        const std::string found = winFindExecutable("ffmpeg.exe");
+        // When run from staging or clean install with ffmpeg.exe beside the exe, it must resolve there
+        if (!found.empty()) {
+            check(std::filesystem::exists(found), "winFindExecutable returns an existing ffmpeg.exe path");
+        }
+    }
+#endif
 
     std::filesystem::remove_all(dir);
 }

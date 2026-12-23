@@ -18,6 +18,10 @@
 #ifndef _WIN32
 #include <csignal>
 #endif
+#include <ctime>
+#include <deque>
+#include <filesystem>
+#include <iterator>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -305,6 +309,38 @@ bool DvbtEngine::playMpegTsFile(const std::filesystem::path& path, uint16_t serv
         status_.message = "Playing recorded MPEG-TS";
     }
     playThread_ = std::thread([this, fd, serviceId] { decodeLoop(fd, serviceId, true, true); });
+    return true;
+#elif defined(_WIN32)
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return false;
+    stopPlayback();
+    playing_ = true;
+    playStop_ = false;
+    pipePlayback_ = true;
+    winPlaybackFile_ = path;
+    winPlaybackFileSid_ = serviceId;
+    winPlaybackFileAudioOnly_ = false;
+    {
+        std::ifstream in(path, std::ios::binary);
+        MpegTsParser parser;
+        std::vector<uint8_t> buf(188 * 256);
+        for (int i = 0; i < 64 && in; ++i) {
+            in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+            const auto got = in.gcount();
+            if (got <= 0) break;
+            parser.push(buf.data(), static_cast<size_t>(got));
+        }
+        for (const auto& svc : parser.services()) {
+            if (svc.programNumber == serviceId && svc.videoPid == 0 && svc.audioPid != 0) winPlaybackFileAudioOnly_ = true;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        status_.playing = true;
+        status_.playingName = path.filename().string();
+        status_.message = "Playing recorded MPEG-TS";
+    }
+    playThread_ = std::thread([this] { decodeLoopWin(winPlaybackFileSid_, winPlaybackFileAudioOnly_); });
     return true;
 #else
     (void)path;
@@ -936,7 +972,7 @@ void DvbtEngine::playbackLoop() {
         playing_ = false;
         return;
     }
-    decodeLoopWin(chosen.serviceId);
+    decodeLoopWin(chosen.serviceId, chosen.videoPid == 0);
 #else
     playing_ = false;
 #endif
@@ -1230,8 +1266,221 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
 }
 
 
+
 #ifdef _WIN32
-void DvbtEngine::decodeLoopWin(uint16_t serviceId) {
+// Bounded playback diagnostics (v24).
+// - configDir()/dvbt_playback_tv.log and dvbt_playback_radio.log each keep the LAST
+//   playback of that kind, so TV and radio no longer erase each other.
+// - configDir()/dvbt_playback_history.log appends every playback, bounded to ~256 KB
+//   (older half dropped when the limit is exceeded).
+// - configDir()/dvbt_playback.log is the most recent playback of either kind.
+// - ffmpeg stderr is kept as complete lines with consecutive repeats collapsed
+//   ("(repeated N times)"), the first 8 KB and the last 24 KB, so the decisive
+//   final lines survive long runs of probe noise.
+struct PlaybackDiag {
+    std::mutex mu;
+    std::ofstream out;
+    std::filesystem::path kindPath;
+    bool audioOnlyKind = false;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    std::atomic<uint64_t> tsRead{0};
+    std::atomic<uint64_t> written{0};
+    std::atomic<uint64_t> syncErrors{0};
+    std::atomic<uint64_t> continuityErrors{0};
+    std::atomic<uint64_t> frames{0};
+    std::atomic<uint64_t> audioBytes{0};
+    std::atomic<int64_t> firstFrameMs{-1};
+    std::atomic<int64_t> firstAudioMs{-1};
+    std::atomic<bool> audioPipeConnected{false};
+    std::atomic<int> audioConnections{0};
+    std::atomic<int> audioEmptyDisconnects{0};
+    int lastCc[8192];
+
+    // stderr line assembly
+    std::string partial;
+    std::string lastLine;
+    uint64_t lastRepeat = 0;
+    bool haveLast = false;
+    std::string head;
+    std::deque<std::string> tail;
+    size_t tailBytes = 0;
+    bool headFull = false;
+    uint64_t droppedLines = 0;
+    static constexpr size_t kHeadLimit = 8192;
+    static constexpr size_t kTailLimit = 24576;
+
+    PlaybackDiag() { for (auto& c : lastCc) c = -1; }
+
+    int64_t elapsedMs() const {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    }
+    void open(bool audioOnly) {
+        std::lock_guard<std::mutex> lock(mu);
+        audioOnlyKind = audioOnly;
+        const auto dir = configDir();
+        kindPath = dir / (audioOnly ? "dvbt_playback_radio.log" : "dvbt_playback_tv.log");
+        out.close();
+        out.open(kindPath, std::ios::trunc);
+        t0 = std::chrono::steady_clock::now();
+        const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        char when[64]{};
+        std::tm tmv{};
+        localtime_s(&tmv, &now);
+        std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &tmv);
+        if (out) out << "==== " << (audioOnly ? "radio" : "TV") << " playback started " << when << " (local time) ====\n";
+    }
+    void line(const std::string& text) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (!out) return;
+        out << "[+" << elapsedMs() << " ms] " << text << "\n";
+        out.flush();
+    }
+    void emitLineLocked(std::string text) {
+        if (!text.empty() && text.back() == '\r') text.pop_back();
+        if (text.size() > 1000) text.resize(1000);
+        if (haveLast && text == lastLine) { ++lastRepeat; return; }
+        flushRepeatLocked();
+        lastLine = std::move(text);
+        haveLast = true;
+        lastRepeat = 0;
+    }
+    void flushRepeatLocked() {
+        if (!haveLast) return;
+        std::string entry = "[ffmpeg] " + lastLine;
+        if (lastRepeat > 0) entry += "   (repeated " + std::to_string(lastRepeat) + " more times)";
+        entry += "\n";
+        haveLast = false;
+        lastRepeat = 0;
+        if (!headFull) {
+            if (head.size() + entry.size() <= kHeadLimit) { head += entry; return; }
+            headFull = true;
+        }
+        tailBytes += entry.size();
+        tail.push_back(std::move(entry));
+        while (tailBytes > kTailLimit && !tail.empty()) {
+            tailBytes -= tail.front().size();
+            tail.pop_front();
+            ++droppedLines;
+        }
+    }
+    void stderrChunk(const char* data, size_t n) {
+        std::lock_guard<std::mutex> lock(mu);
+        for (size_t i = 0; i < n; ++i) {
+            const char c = data[i];
+            if (c == '\n') {
+                emitLineLocked(partial);
+                partial.clear();
+            } else if (partial.size() < 4096) {
+                partial.push_back(c);
+            }
+        }
+    }
+    // Writes the collected stderr, then copies this playback into dvbt_playback.log
+    // and appends it to the bounded history.
+    void finish() {
+        std::lock_guard<std::mutex> lock(mu);
+        if (!partial.empty()) { emitLineLocked(partial); partial.clear(); }
+        flushRepeatLocked();
+        if (out) {
+            out << "---- ffmpeg stderr (first part) ----\n" << head;
+            if (headFull || droppedLines > 0) {
+                out << "---- [" << droppedLines << " middle stderr entries dropped] ----\n";
+            }
+            if (!tail.empty()) {
+                out << "---- ffmpeg stderr (last part) ----\n";
+                for (const auto& e : tail) out << e;
+            }
+            out << "---- end ffmpeg stderr ----\n";
+            out.flush();
+        }
+        out.close();
+        std::error_code ec;
+        const auto dir = configDir();
+        std::filesystem::copy_file(kindPath, dir / "dvbt_playback.log", std::filesystem::copy_options::overwrite_existing, ec);
+        const auto hist = dir / "dvbt_playback_history.log";
+        {
+            std::ifstream in(kindPath, std::ios::binary);
+            std::ofstream h(hist, std::ios::app | std::ios::binary);
+            if (in && h) h << in.rdbuf();
+            if (h) h << "\n";
+        }
+        const auto size = std::filesystem::file_size(hist, ec);
+        if (!ec && size > 256 * 1024) {
+            std::ifstream in(hist, std::ios::binary);
+            std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            size_t cut = all.find("==== ", all.size() / 2);
+            if (cut == std::string::npos) cut = all.size() / 2;
+            std::ofstream o(hist, std::ios::trunc | std::ios::binary);
+            o << "[older playback history dropped to keep this file bounded]\n" << all.substr(cut);
+        }
+    }
+    std::vector<uint8_t> carry;
+    bool aligned = false;
+
+    void inspectTs(const uint8_t* data, size_t n) {
+        carry.insert(carry.end(), data, data + n);
+        size_t pos = 0;
+        auto syncAt = [&](size_t i) {
+            // sync byte here and at the next packet boundary, if available
+            if (carry[i] != 0x47) return false;
+            if (i + 188 < carry.size() && carry[i + 188] != 0x47) return false;
+            return true;
+        };
+        while (pos < carry.size()) {
+            if (!aligned) {
+                size_t found = carry.size();
+                for (size_t i = pos; i < carry.size(); ++i) {
+                    if (syncAt(i)) { found = i; break; }
+                }
+                if (found == carry.size()) {
+                    pos = carry.size();
+                    break;
+                }
+                if (found > pos) syncErrors.fetch_add(1);
+                pos = found;
+                aligned = true;
+            }
+            if (carry.size() - pos < 188) break;
+            const uint8_t* pkt = carry.data() + pos;
+            if (pkt[0] != 0x47) {
+                aligned = false;
+                continue;
+            }
+            const int pid = ((pkt[1] & 0x1f) << 8) | pkt[2];
+            const bool payload = (pkt[3] & 0x10) != 0;
+            const int cc = pkt[3] & 0x0f;
+            if (pkt[1] & 0x80) continuityErrors.fetch_add(1);  // transport error indicator
+            if (pid != 0x1fff && payload) {
+                const int prev = lastCc[pid];
+                if (prev >= 0 && cc != ((prev + 1) & 0x0f) && cc != prev) continuityErrors.fetch_add(1);
+                lastCc[pid] = cc;
+            }
+            pos += 188;
+        }
+        carry.erase(carry.begin(), carry.begin() + static_cast<std::ptrdiff_t>(pos));
+        if (carry.size() > 188 * 4) carry.clear();
+    }
+    void summary(const char* when, DWORD exitCode) {
+        char buf[512];
+        std::snprintf(buf, sizeof(buf),
+                      "%s: tsRead=%llu writtenToFfmpeg=%llu syncErrors=%llu continuityErrors=%llu frames=%llu audioBytes=%llu "
+                      "firstFrameMs=%lld firstAudioMs=%lld audioPipeConnected=%d ffmpegExit=%lu%s",
+                      when,
+                      (unsigned long long)tsRead.load(), (unsigned long long)written.load(),
+                      (unsigned long long)syncErrors.load(), (unsigned long long)continuityErrors.load(),
+                      (unsigned long long)frames.load(), (unsigned long long)audioBytes.load(),
+                      (long long)firstFrameMs.load(), (long long)firstAudioMs.load(),
+                      audioPipeConnected.load() ? 1 : 0, (unsigned long)exitCode,
+                      exitCode == STILL_ACTIVE ? " (still running)" : "");
+        line(buf);
+    }
+};
+#endif
+
+#ifdef _WIN32
+void DvbtEngine::decodeLoopWin(uint16_t serviceId, bool audioOnly) {
+    PlaybackDiag diag;
+    diag.open(audioOnly);
     auto setMessage = [&](const std::string& text) {
         std::lock_guard<std::mutex> lock(mu_);
         status_.message = text;
@@ -1239,7 +1488,8 @@ void DvbtEngine::decodeLoopWin(uint16_t serviceId) {
 
     const std::string ffmpegPath = winFindExecutable("ffmpeg.exe");
     if (ffmpegPath.empty()) {
-        setMessage("Locked on multiplex — install ffmpeg.exe (on PATH or in app folder) to decode MPEG-2 video/audio");
+        diag.line("ffmpeg.exe not found next to the application or on PATH");
+        setMessage("Playback unavailable: bundled FFmpeg decoder (ffmpeg.exe) was not found.");
         std::vector<uint8_t> drain(188 * 64);
         while (!playStop_.load()) {
             if (usingUsbTuner_ && usbTuner_) usbTuner_->readTs(drain.data(), drain.size(), 100);
@@ -1302,13 +1552,34 @@ void DvbtEngine::decodeLoopWin(uint16_t serviceId) {
         return w;
     };
 
+    if (audioOnly) {
+        std::lock_guard<std::mutex> lock(mu_);
+        frame_.clear();
+    }
+    // -y: the audio output is a named pipe. Without -y, FFmpeg's overwrite check
+    // (assert_file_overwrite -> avio_check, a "file" protocol path) reports
+    // "File '\\\\.\\pipe\\...' already exists. Exiting." on real Windows and ffmpeg
+    // quits before decoding (seen in the v23 radio playback log from Paul).
+    // -nostdin: stdin is the TS pipe; without it ffmpeg's keyboard handler can read
+    // (steal) TS bytes from stdin. -nostdin does not affect "-i pipe:0".
     std::wstring cmdLine = L"\"" + toWide(ffmpegPath) +
-        L"\" -hide_banner -loglevel error -probesize 3000000 -analyzeduration 3000000 -err_detect ignore_err "
-        L"-f mpegts -i pipe:0 -map " + toWide(mapV) +
-        L" -vf scale=640:360,fps=25 -pix_fmt rgb24 -f rawvideo pipe:1 -map " + toWide(mapA) +
-        L" -ac 1 -ar 48000 -f f32le " + std::wstring(audioPipeName);
+        L"\" -nostdin -y -hide_banner -loglevel error -probesize 3000000 -analyzeduration 3000000 -err_detect ignore_err "
+        L"-f mpegts -i pipe:0";
+    if (!audioOnly) {
+        cmdLine += L" -map " + toWide(mapV) +
+                   L" -vf scale=640:360,fps=25 -pix_fmt rgb24 -f rawvideo pipe:1";
+    }
+    cmdLine += L" -map " + toWide(mapA) +
+               L" -ac 1 -ar 48000 -f f32le " + std::wstring(audioPipeName);
 
-    HANDLE nulOut = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ, &sa, OPEN_EXISTING, 0, nullptr);
+    HANDLE errRead = nullptr, errWrite = nullptr;
+    if (!CreatePipe(&errRead, &errWrite, &sa, 64 * 1024)) {
+        errRead = nullptr;
+        errWrite = nullptr;
+    } else {
+        SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0);
+    }
+    HANDLE nulOut = errWrite ? errWrite : CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ, &sa, OPEN_EXISTING, 0, nullptr);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
@@ -1316,27 +1587,78 @@ void DvbtEngine::decodeLoopWin(uint16_t serviceId) {
     si.hStdOutput = vidWrite;
     si.hStdError = (nulOut != INVALID_HANDLE_VALUE) ? nulOut : vidWrite;
 
+    {
+        char narrow[160]{};
+        WideCharToMultiByte(CP_UTF8, 0, audioPipeName, -1, narrow, sizeof(narrow) - 1, nullptr, nullptr);
+        diag.line(std::string("audio pipe: ") + narrow);
+    }
+    // Test hook: lets a regression test connect to the audio pipe before ffmpeg starts.
+    if (const char* delayEnv = std::getenv("NESDR_TEST_FFMPEG_DELAY_MS")) {
+        const int delayMs = std::atoi(delayEnv);
+        for (int waited = 0; delayMs > 0 && delayMs <= 10000 && waited < delayMs && !playStop_.load(); waited += 20) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+
+    if (playStop_.load() && std::getenv("NESDR_TEST_FFMPEG_DELAY_MS")) {
+        CloseHandle(inRead);
+        CloseHandle(inWrite);
+        CloseHandle(vidRead);
+        CloseHandle(vidWrite);
+        if (errRead) CloseHandle(errRead);
+        if (errWrite) CloseHandle(errWrite);
+        CloseHandle(audPipe);
+        diag.line("playback stopped before ffmpeg was started");
+        diag.finish();
+        playing_ = false;
+        return;
+    }
+
     PROCESS_INFORMATION pi{};
     std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
     cmdBuf.push_back(L'\0');
     const BOOL ok = CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    const DWORD createErr = ok ? 0 : GetLastError();
+    if (errRead) {
+        // keep errRead for the reader thread
+    }
 
     CloseHandle(inRead);
     CloseHandle(vidWrite);
     if (nulOut != INVALID_HANDLE_VALUE) CloseHandle(nulOut);
 
     if (!ok) {
+        if (errRead) CloseHandle(errRead);
         CloseHandle(inWrite);
         CloseHandle(vidRead);
         CloseHandle(audPipe);
-        setMessage("Could not start ffmpeg.exe");
+        diag.line("CreateProcessW failed, error " + std::to_string(createErr) + " path=" + ffmpegPath);
+        setMessage("Could not start ffmpeg.exe (Windows error " + std::to_string(createErr) + ")");
         playing_ = false;
         return;
     }
     CloseHandle(pi.hThread);
     winFfmpegProc_.store(pi.hProcess);
+    {
+        const int len = WideCharToMultiByte(CP_UTF8, 0, cmdLine.c_str(), -1, nullptr, 0, nullptr, nullptr);
+        std::string cmdUtf8(static_cast<size_t>(std::max(0, len)), '\0');
+        if (len > 0) WideCharToMultiByte(CP_UTF8, 0, cmdLine.c_str(), -1, cmdUtf8.data(), len, nullptr, nullptr);
+        if (!cmdUtf8.empty() && cmdUtf8.back() == '\0') cmdUtf8.pop_back();
+        diag.line(std::string("playback start service=") + std::to_string(serviceId) + (audioOnly ? " audioOnly=1" : " audioOnly=0") +
+                  " ffmpeg=" + ffmpegPath + " pid=" + std::to_string(pi.dwProcessId));
+        diag.line("ffmpeg command: " + cmdUtf8);
+    }
 
-    std::thread videoReader([this, vidRead] {
+    std::thread stderrReader([errRead, &diag] {
+        if (!errRead) return;
+        char buf[2048];
+        DWORD n = 0;
+        while (ReadFile(errRead, buf, sizeof(buf), &n, nullptr) && n > 0) {
+            diag.stderrChunk(buf, n);
+        }
+    });
+
+    std::thread videoReader([this, vidRead, &diag] {
         const size_t frameBytes = static_cast<size_t>(frameW_) * static_cast<size_t>(frameH_) * 3u;
         std::vector<uint8_t> frame(frameBytes);
         size_t got = 0;
@@ -1345,77 +1667,276 @@ void DvbtEngine::decodeLoopWin(uint16_t serviceId) {
             if (!ReadFile(vidRead, frame.data() + got, static_cast<DWORD>(frameBytes - got), &n, nullptr) || n == 0) break;
             got += n;
             if (got == frameBytes) {
-                std::lock_guard<std::mutex> lock(mu_);
-                frame_ = frame;
-                frameSeq_++;
+                {
+                    std::lock_guard<std::mutex> lock(mu_);
+                    frame_ = frame;
+                    frameSeq_++;
+                }
+                if (diag.frames.fetch_add(1) == 0) diag.firstFrameMs = diag.elapsedMs();
                 got = 0;
             }
         }
     });
 
-    std::thread audioReader([this, audPipe] {
-        const BOOL connected = ConnectNamedPipe(audPipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
-        if (!connected) return;
+    // Audio pipe server. The pipe has one instance. If a client connects and
+    // disconnects without sending audio (for example an existence probe), the
+    // server disconnects that client and accepts again until playback stops.
+    // All waits are overlapped and polled every 100 ms against playStop_, so
+    // shutdown never blocks on a client that never arrives or never sends.
+    std::thread audioReader([this, audPipe, &diag] {
+        HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!ev) {
+            diag.line("audio pipe: could not create wait event");
+            return;
+        }
+        auto waitOverlapped = [&](OVERLAPPED& ov, DWORD& transferred) -> bool {
+            // returns true if the operation completed, false if stopped/failed
+            for (;;) {
+                const DWORD w = WaitForSingleObject(ev, 100);
+                if (w == WAIT_OBJECT_0) {
+                    return GetOverlappedResult(audPipe, &ov, &transferred, FALSE) ? true : false;
+                }
+                if (playStop_.load()) {
+                    CancelIoEx(audPipe, &ov);
+                    GetOverlappedResult(audPipe, &ov, &transferred, TRUE);
+                    return false;
+                }
+            }
+        };
         float pcm[1024];
         uint8_t hold[sizeof(float)]{};
         size_t held = 0;
+        int consecutiveFailures = 0;
         while (!playStop_.load()) {
-            uint8_t raw[sizeof(pcm)];
-            DWORD n = 0;
-            if (!ReadFile(audPipe, raw, sizeof(raw), &n, nullptr) || n == 0) break;
-            size_t offset = 0;
-            if (held > 0) {
-                while (held < sizeof(float) && offset < n) hold[held++] = raw[offset++];
-                if (held == sizeof(float)) {
-                    float sample = 0.0f;
-                    std::memcpy(&sample, hold, sizeof(float));
-                    audio_.write(&sample, 1);
-                    held = 0;
+            OVERLAPPED ov{};
+            ov.hEvent = ev;
+            ResetEvent(ev);
+            bool connected = false;
+            if (ConnectNamedPipe(audPipe, &ov)) {
+                connected = true;
+            } else {
+                const DWORD err = GetLastError();
+                if (err == ERROR_PIPE_CONNECTED) connected = true;
+                else if (err == ERROR_IO_PENDING) {
+                    DWORD transferred = 0;
+                    connected = waitOverlapped(ov, transferred);
+                    if (!connected && playStop_.load()) break;
+                } else if (err == ERROR_NO_DATA) {
+                    // A client connected and closed before the server accepted it.
+                    diag.audioEmptyDisconnects.fetch_add(1);
+                    diag.line("audio pipe: a client connected and closed before being accepted; accepting again");
+                    DisconnectNamedPipe(audPipe);
+                    continue;
+                } else if (err == ERROR_OPERATION_ABORTED && playStop_.load()) {
+                    break;  // cancelled by shutdown
+                } else {
+                    diag.line("audio pipe: ConnectNamedPipe failed, error " + std::to_string(err));
+                    if (++consecutiveFailures > 50) break;
+                    // no busy loop on repeated failures
+                    for (int i = 0; i < 5 && !playStop_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    continue;
                 }
             }
-            const size_t bytes = n - offset;
-            const size_t samples = bytes / sizeof(float);
-            if (samples > 0) {
-                std::memcpy(pcm, raw + offset, samples * sizeof(float));
-                audio_.write(pcm, samples);
+            if (!connected) {
+                if (playStop_.load()) break;
+                DisconnectNamedPipe(audPipe);
+                continue;
             }
-            const size_t rem = bytes % sizeof(float);
-            if (rem > 0) {
-                std::memcpy(hold, raw + offset + samples * sizeof(float), rem);
-                held = rem;
+            consecutiveFailures = 0;
+            const int connNo = diag.audioConnections.fetch_add(1) + 1;
+            diag.audioPipeConnected = true;
+            diag.line("audio pipe: client " + std::to_string(connNo) + " connected");
+            uint64_t clientBytes = 0;
+            bool stopped = false;
+            while (!playStop_.load()) {
+                uint8_t raw[sizeof(pcm)];
+                DWORD n = 0;
+                OVERLAPPED rov{};
+                rov.hEvent = ev;
+                ResetEvent(ev);
+                bool ok;
+                if (ReadFile(audPipe, raw, sizeof(raw), &n, &rov)) {
+                    ok = n > 0;
+                } else {
+                    const DWORD err = GetLastError();
+                    if (err == ERROR_IO_PENDING) {
+                        ok = waitOverlapped(rov, n) && n > 0;
+                        if (!ok && playStop_.load()) { stopped = true; break; }
+                    } else {
+                        ok = false;
+                    }
+                }
+                if (!ok) break;  // client closed or broke the pipe
+                clientBytes += n;
+                if (diag.audioBytes.fetch_add(n) == 0) diag.firstAudioMs = diag.elapsedMs();
+                size_t offset = 0;
+                if (held > 0) {
+                    while (held < sizeof(float) && offset < n) hold[held++] = raw[offset++];
+                    if (held == sizeof(float)) {
+                        float sample = 0.0f;
+                        std::memcpy(&sample, hold, sizeof(float));
+                        audio_.write(&sample, 1);
+                        held = 0;
+                    }
+                }
+                const size_t bytes = n - offset;
+                const size_t samples = bytes / sizeof(float);
+                if (samples > 0) {
+                    std::memcpy(pcm, raw + offset, samples * sizeof(float));
+                    audio_.write(pcm, samples);
+                }
+                const size_t rem = bytes % sizeof(float);
+                if (rem > 0) {
+                    std::memcpy(hold, raw + offset + samples * sizeof(float), rem);
+                    held = rem;
+                }
+            }
+            held = 0;
+            DisconnectNamedPipe(audPipe);
+            if (stopped || playStop_.load()) break;
+            if (clientBytes == 0) {
+                diag.audioEmptyDisconnects.fetch_add(1);
+                diag.line("audio pipe: client " + std::to_string(connNo) + " disconnected without sending audio; accepting again");
+            } else {
+                diag.line("audio pipe: client " + std::to_string(connNo) + " closed after " + std::to_string(clientBytes) + " bytes; accepting again");
             }
         }
+        CancelIoEx(audPipe, nullptr);
+        CloseHandle(ev);
     });
 
+    bool watchdogFired = false;
+    bool ffmpegExitedAlone = false;
+    bool feedBroken = false;
+    int64_t lastSummaryMs = 0;
     std::vector<uint8_t> tsBuf(188 * 128);
+    const bool fromFile = pipePlayback_.load() && !winPlaybackFile_.empty();
+    std::ifstream fileIn;
+    if (fromFile) fileIn.open(winPlaybackFile_, std::ios::binary);
     while (!playStop_.load()) {
+        {
+            // Notice promptly when ffmpeg quits on its own (for example it refused
+            // its output), even while no TS data is arriving.
+            DWORD code = STILL_ACTIVE;
+            if (GetExitCodeProcess(pi.hProcess, &code) && code != STILL_ACTIVE) {
+                ffmpegExitedAlone = true;
+                diag.line("ffmpeg exited by itself, exit code " + std::to_string(code));
+                break;
+            }
+        }
+        size_t n = 0;
+        if (fromFile) {
+            if (!fileIn) {
+                if (!fileIn.eof()) break;
+                fileIn.clear();
+                fileIn.seekg(0);
+            }
+            fileIn.read(reinterpret_cast<char*>(tsBuf.data()), static_cast<std::streamsize>(tsBuf.size()));
+            n = static_cast<size_t>(fileIn.gcount());
+            if (n == 0) {
+                fileIn.clear();
+                fileIn.seekg(0);
+                continue;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        } else {
         if (usingUsbTuner_ ? !usbTuner_ : !winTuner_) break;
-        const size_t n = usingUsbTuner_ ? usbTuner_->readTs(tsBuf.data(), tsBuf.size(), 50)
+        n = usingUsbTuner_ ? usbTuner_->readTs(tsBuf.data(), tsBuf.size(), 50)
                                         : winTuner_->readTs(tsBuf.data(), tsBuf.size(), 50);
         if (n == 0) continue;
+        }
+        diag.tsRead.fetch_add(n);
+        diag.inspectTs(tsBuf.data(), n);
         size_t writtenTotal = 0;
         while (writtenTotal < n && !playStop_.load()) {
             DWORD written = 0;
             if (!WriteFile(inWrite, tsBuf.data() + writtenTotal, static_cast<DWORD>(n - writtenTotal), &written, nullptr) || written == 0) {
-                playStop_ = true;
+                feedBroken = true;
                 break;
             }
             writtenTotal += written;
         }
+        diag.written.fetch_add(writtenTotal);
+        if (feedBroken) {
+            DWORD code = STILL_ACTIVE;
+            WaitForSingleObject(pi.hProcess, 300);
+            if (GetExitCodeProcess(pi.hProcess, &code) && code != STILL_ACTIVE) {
+                ffmpegExitedAlone = true;
+                diag.line("transport-stream pipe to ffmpeg broke; ffmpeg exit code " + std::to_string(code));
+            } else {
+                diag.line("transport-stream pipe to ffmpeg broke while ffmpeg was still running");
+            }
+            break;
+        }
+        const int64_t elapsed = diag.elapsedMs();
+        if (!watchdogFired && elapsed >= 6000 && diag.frames.load() == 0 && diag.audioBytes.load() == 0) {
+            watchdogFired = true;
+            DWORD code = STILL_ACTIVE;
+            GetExitCodeProcess(pi.hProcess, &code);
+            diag.summary("no decoded output after 6 s", code);
+            std::string msg;
+            if (diag.tsRead.load() == 0) {
+                msg = "No TV data is arriving from the dongle, so nothing can be decoded.";
+            } else if (diag.written.load() == 0) {
+                msg = "TV data arrived but could not be sent to the decoder.";
+            } else if (code != STILL_ACTIVE) {
+                msg = "The video/audio decoder stopped before producing picture or sound (exit code " + std::to_string(code) + "). See dvbt_playback.log.";
+            } else {
+                msg = "TV data is reaching the decoder, but no picture or sound has been decoded. See dvbt_playback.log.";
+            }
+            setMessage(msg);
+        } else if (watchdogFired && (diag.frames.load() > 0 || diag.audioBytes.load() > 0)) {
+            watchdogFired = false;
+            std::lock_guard<std::mutex> lock(mu_);
+            if (status_.message.rfind("No TV data", 0) == 0 || status_.message.rfind("TV data", 0) == 0 ||
+                status_.message.rfind("The video/audio decoder", 0) == 0) {
+                status_.message = "Playing " + status_.playingName;
+            }
+        }
+        if (elapsed - lastSummaryMs >= 2000) {
+            lastSummaryMs = elapsed;
+            DWORD code = STILL_ACTIVE;
+            GetExitCodeProcess(pi.hProcess, &code);
+            diag.summary("progress", code);
+        }
     }
 
+    const bool stoppedByUser = playStop_.load();
+    // Record ffmpeg's own exit code before anything terminates it.
+    DWORD exitCode = STILL_ACTIVE;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    if (exitCode != STILL_ACTIVE && !stoppedByUser) ffmpegExitedAlone = true;
+    const bool terminatedByUs = exitCode == STILL_ACTIVE;
     CloseHandle(inWrite);
+    if (terminatedByUs) TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 2000);
+
+    winFfmpegProc_.store(nullptr);
+    if (pi.hProcess) CloseHandle(pi.hProcess);
+
+    // Readers may be blocked in overlapped waits; they poll playStop_ every 100 ms.
+    playStop_ = true;
     CancelIoEx(audPipe, nullptr);
+    if (videoReader.joinable()) videoReader.join();
+    if (audioReader.joinable()) audioReader.join();
+    if (stderrReader.joinable()) stderrReader.join();
     DisconnectNamedPipe(audPipe);
     CloseHandle(audPipe);
     CloseHandle(vidRead);
-    TerminateProcess(pi.hProcess, 0);
-    WaitForSingleObject(pi.hProcess, 500);
-    winFfmpegProc_.store(nullptr);
-    CloseHandle(pi.hProcess);
-
-    if (videoReader.joinable()) videoReader.join();
-    if (audioReader.joinable()) audioReader.join();
+    if (errRead) CloseHandle(errRead);
+    diag.line(std::string("audio pipe clients=") + std::to_string(diag.audioConnections.load()) +
+              " emptyDisconnects=" + std::to_string(diag.audioEmptyDisconnects.load()));
+    if (terminatedByUs) {
+        diag.line(stoppedByUser ? "ffmpeg was stopped by the application" : "ffmpeg was still running and was stopped by the application");
+    }
+    diag.summary("playback end", exitCode);
+    diag.finish();
+    if (!stoppedByUser && (ffmpegExitedAlone || feedBroken)) {
+        std::string msg = "The video/audio decoder stopped";
+        if (exitCode != STILL_ACTIVE) msg += " (exit code " + std::to_string(exitCode) + ")";
+        msg += ". See " + std::string(audioOnly ? "dvbt_playback_radio.log" : "dvbt_playback_tv.log") + ".";
+        setMessage(msg);
+    }
     playing_ = false;
 }
 #endif
