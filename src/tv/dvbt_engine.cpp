@@ -1,4 +1,5 @@
 #include "tv/dvbt_engine.hpp"
+#include "tv/mpeg_ts.hpp"
 
 #include "tv/dvb_paths.hpp"
 #include "tv/quick_list.hpp"
@@ -1115,6 +1116,173 @@ void DvbtEngine::stopPopOut() {
 #endif
 }
 
+
+#ifdef __linux__
+// Linux TV service demux (v1.0.28).
+// The Linux decoder used to hand the whole multiplex to FFmpeg and select the
+// channel with "-map 0:p:<sid>:v:0?" / "-map 0:p:<sid>:a:0?". The trailing "?"
+// makes a map optional: when the selected program has no video (or no audio)
+// stream, FFmpeg ignores that map and falls back to its default choice, which is
+// another service's stream. Result: picture from one channel, sound from another
+// (e.g. Great! Player, sid 28352, saved with video_pid 0 / audio_pid 0).
+// This filter keeps only PAT, the selected service's PMT, its PCR, video and
+// audio PIDs, learned from the live PAT/PMT, and drops everything else.
+class LinuxServiceDemux {
+public:
+    explicit LinuxServiceDemux(uint16_t serviceId) : sid_(serviceId) {}
+
+    bool pmtSeen() const { return pmtSeen_; }
+    int videoPid() const { return videoPid_; }
+    int audioPid() const { return audioPid_; }
+    uint16_t pmtPid() const { return pmtPid_; }
+
+    void filter(const uint8_t* data, size_t n, std::vector<uint8_t>& out) {
+        carry_.insert(carry_.end(), data, data + n);
+        size_t pos = 0;
+        while (pos < carry_.size()) {
+            if (!aligned_) {
+                size_t found = carry_.size();
+                for (size_t i = pos; i < carry_.size(); ++i) {
+                    if (carry_[i] != 0x47) continue;
+                    if (i + 188 < carry_.size() && carry_[i + 188] != 0x47) continue;
+                    if (i + 376 < carry_.size() && carry_[i + 376] != 0x47) continue;
+                    found = i;
+                    break;
+                }
+                if (found == carry_.size()) {
+                    // keep the last bytes in case a sync run straddles reads
+                    pos = carry_.size() > 376 ? carry_.size() - 376 : pos;
+                    break;
+                }
+                pos = found;
+                aligned_ = true;
+            }
+            if (carry_.size() - pos < 188) break;
+            const uint8_t* pkt = carry_.data() + pos;
+            if (pkt[0] != 0x47) {
+                aligned_ = false;
+                continue;
+            }
+            handlePacket(pkt, out);
+            pos += 188;
+        }
+        carry_.erase(carry_.begin(), carry_.begin() + static_cast<std::ptrdiff_t>(pos));
+    }
+
+private:
+    uint16_t sid_;
+    std::vector<uint8_t> carry_;
+    bool aligned_ = false;
+    int pmtPid_ = -1;
+    bool pmtSeen_ = false;
+    int pcrPid_ = -1;
+    int videoPid_ = -1;
+    int audioPid_ = -1;
+    std::vector<uint8_t> patSec_;
+    std::vector<uint8_t> pmtSec_;
+    bool patActive_ = false;
+    bool pmtActive_ = false;
+
+    static int pidOf(const uint8_t* p) { return ((p[1] & 0x1f) << 8) | p[2]; }
+
+    void handlePacket(const uint8_t* pkt, std::vector<uint8_t>& out) {
+        const int pid = pidOf(pkt);
+        const bool tei = (pkt[1] & 0x80) != 0;
+        if (!tei && pid == 0) collect(pkt, patSec_, patActive_, true);
+        else if (!tei && pmtPid_ >= 0 && pid == pmtPid_) collect(pkt, pmtSec_, pmtActive_, false);
+        if (!pmtSeen_) return;  // hold everything until the service's PMT is known
+        const bool keep = pid == 0 || pid == pmtPid_ || pid == pcrPid_ ||
+                          (videoPid_ >= 0 && pid == videoPid_) || (audioPid_ >= 0 && pid == audioPid_);
+        if (keep) out.insert(out.end(), pkt, pkt + 188);
+    }
+
+    // Gather PSI sections for one table PID (single-packet and multi-packet).
+    void collect(const uint8_t* pkt, std::vector<uint8_t>& sec, bool& active, bool pat) {
+        const int afc = (pkt[3] >> 4) & 3;
+        if ((afc & 1) == 0) return;
+        size_t off = 4;
+        if (afc & 2) off += 1 + pkt[4];
+        if (off >= 188) return;
+        const bool pusi = (pkt[1] & 0x40) != 0;
+        if (pusi) {
+            const size_t pointer = pkt[off];
+            off += 1 + pointer;
+            active = true;
+            sec.clear();
+        } else if (!active) {
+            return;
+        }
+        while (off < 188) {
+            if (sec.empty() && pkt[off] == 0xff) { active = false; return; }
+            sec.push_back(pkt[off++]);
+            if (sec.size() >= 3) {
+                const size_t total = 3 + (((sec[1] & 0x0f) << 8) | sec[2]);
+                if (total > 1024) { active = false; sec.clear(); return; }
+                if (sec.size() == total) {
+                    if (MpegTsParser::crc32Mpeg(sec.data(), sec.size()) == 0) {
+                        if (pat) parsePat(sec);
+                        else parsePmt(sec);
+                    }
+                    sec.clear();
+                    // another section may follow in this packet
+                }
+            }
+        }
+    }
+
+    void parsePat(const std::vector<uint8_t>& s) {
+        if (s[0] != 0x00 || s.size() < 12) return;
+        for (size_t i = 8; i + 4 <= s.size() - 4; i += 4) {
+            const uint16_t prog = static_cast<uint16_t>((s[i] << 8) | s[i + 1]);
+            const uint16_t pid = static_cast<uint16_t>(((s[i + 2] & 0x1f) << 8) | s[i + 3]);
+            if (prog == sid_) {
+                if (pmtPid_ != pid) {
+                    pmtPid_ = pid;
+                    pmtSeen_ = false;
+                    pmtSec_.clear();
+                    pmtActive_ = false;
+                }
+            }
+        }
+    }
+
+    void parsePmt(const std::vector<uint8_t>& s) {
+        if (s[0] != 0x02 || s.size() < 16) return;
+        const uint16_t prog = static_cast<uint16_t>((s[3] << 8) | s[4]);
+        if (prog != sid_) return;
+        pcrPid_ = ((s[8] & 0x1f) << 8) | s[9];
+        const size_t infoLen = ((s[10] & 0x0f) << 8) | s[11];
+        size_t i = 12 + infoLen;
+        const size_t end = s.size() - 4;
+        int video = -1;
+        int audio = -1;
+        while (i + 5 <= end) {
+            const uint8_t type = s[i];
+            const int epid = ((s[i + 1] & 0x1f) << 8) | s[i + 2];
+            const size_t esLen = ((s[i + 3] & 0x0f) << 8) | s[i + 4];
+            if ((type == 0x01 || type == 0x02 || type == 0x1b || type == 0x24) && video < 0) {
+                video = epid;
+            } else if ((type == 0x03 || type == 0x04 || type == 0x0f || type == 0x11 || type == 0x81) && audio < 0) {
+                audio = epid;
+            } else if (type == 0x06 && audio < 0) {
+                size_t d = i + 5;
+                const size_t dend = std::min(end, i + 5 + esLen);
+                while (d + 2 <= dend) {
+                    const uint8_t tag = s[d];
+                    const uint8_t len = s[d + 1];
+                    if (tag == 0x6a || tag == 0x7a) audio = epid;
+                    d += 2 + len;
+                }
+            }
+            i += 5 + esLen;
+        }
+        videoPid_ = video;
+        audioPid_ = audio;
+        pmtSeen_ = true;
+    }
+};
+#endif
+
 void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool loopFile) {
 #ifdef __linux__
     auto closeTs = [&] {
@@ -1138,14 +1306,23 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
         fcntl(fds[1], F_SETFD, FD_CLOEXEC);
         return true;
     };
+    // serviceId > 0: learn the service's own PIDs from PAT/PMT first, then start
+    // FFmpeg mapped to exactly those PIDs (see LinuxServiceDemux).
+    LinuxServiceDemux demux(serviceId);
+    const bool demuxService = serviceId > 0;
+    bool ffmpegStarted = false;
+    pid_t pid = -1;
+    int svcVideoPid = -1;
+    int svcAudioPid = -1;
+    auto startFfmpeg = [&]() -> bool {
     if (!makePipe(inPipe) || !makePipe(videoPipe) || !makePipe(audioPipe)) {
         setMessage("Could not create ffmpeg pipes");
         playing_ = false;
         closeTs();
-        return;
+        return false;
     }
 
-    const pid_t pid = fork();
+    pid = fork();
     if (pid < 0) {
         ::close(inPipe[0]);
         ::close(inPipe[1]);
@@ -1156,10 +1333,46 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
         setMessage("Could not start ffmpeg");
         playing_ = false;
         closeTs();
-        return;
+        return false;
     }
     if (pid == 0) {
         std::signal(SIGPIPE, SIG_IGN);
+        if (demuxService) {
+            auto relocate2 = [](int fd) {
+                if (fd > 3) return fd;
+                return fcntl(fd, F_DUPFD_CLOEXEC, 4);
+            };
+            auto adopt2 = [](int from, int to) {
+                if (from != to) dup2(from, to);
+                else fcntl(to, F_SETFD, 0);
+            };
+            const int inFd2 = relocate2(inPipe[0]);
+            const int videoFd2 = relocate2(videoPipe[1]);
+            const int audioFd2 = relocate2(audioPipe[1]);
+            if (inFd2 < 0 || videoFd2 < 0 || audioFd2 < 0) _exit(127);
+            adopt2(inFd2, STDIN_FILENO);
+            if (svcVideoPid >= 0) adopt2(videoFd2, STDOUT_FILENO);
+            if (svcAudioPid >= 0) adopt2(audioFd2, 3);
+            const long maxFd2 = sysconf(_SC_OPEN_MAX);
+            const int limit2 = maxFd2 > 0 && maxFd2 < 4096 ? static_cast<int>(maxFd2) : 4096;
+            for (int fd = 4; fd < limit2; ++fd) ::close(fd);
+            char mv[32];
+            char ma[32];
+            std::snprintf(mv, sizeof(mv), "0:i:%d", svcVideoPid);
+            std::snprintf(ma, sizeof(ma), "0:i:%d", svcAudioPid);
+            std::vector<const char*> args = {"ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-probesize",
+                                             "3000000", "-analyzeduration", "3000000", "-err_detect", "ignore_err",
+                                             "-f", "mpegts", "-i", "pipe:0"};
+            if (svcVideoPid >= 0) {
+                args.insert(args.end(), {"-map", mv, "-vf", "scale=640:360,fps=25", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"});
+            }
+            if (svcAudioPid >= 0) {
+                args.insert(args.end(), {"-map", ma, "-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:3"});
+            }
+            args.push_back(nullptr);
+            execvp("ffmpeg", const_cast<char* const*>(args.data()));
+            _exit(127);
+        }
         auto relocate = [](int fd) {
             if (fd > 3) return fd;
             return fcntl(fd, F_DUPFD_CLOEXEC, 4);
@@ -1199,7 +1412,12 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
     ::close(audioPipe[1]);
     ffmpegPid_ = pid;
     if (playStop_.load()) kill(pid, SIGTERM);
+    ffmpegStarted = true;
+    return true;
+    };
+    if (!demuxService && !startFfmpeg()) return;
 
+    if (!demuxService) {
     const int inFlags = fcntl(inPipe[1], F_GETFL, 0);
     if (inFlags >= 0) fcntl(inPipe[1], F_SETFL, inFlags | O_NONBLOCK);
     if (tsFd >= 0) {
@@ -1207,6 +1425,7 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
         if (tsFlags >= 0) fcntl(tsFd, F_SETFL, tsFlags | O_NONBLOCK);
     }
 
+    }
     std::thread videoReader([this, videoFd = videoPipe[0]] {
         const size_t frameBytes = static_cast<size_t>(frameW_) * static_cast<size_t>(frameH_) * 3u;
         std::vector<uint8_t> frame(frameBytes);
@@ -1270,8 +1489,8 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
     bool pipeBroken = false;
     while (!playStop_.load() && !pipeBroken) {
         int status = 0;
-        const pid_t waited = waitpid(pid, &status, WNOHANG);
-        if (waited == pid) {
+        const pid_t waited = pid > 0 ? waitpid(pid, &status, WNOHANG) : 0;
+        if (pid > 0 && waited == pid) {
             ffmpegPid_ = -1;
             if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
                 setMessage("ffmpeg exited while decoding the transport stream");
@@ -1319,11 +1538,37 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
             if (canQueue && usbTuner_ && usbTuner_->isOpen()) {
                 const size_t n = usbTuner_->readTs(ts.data(), ts.size(), 25);
                 if (n > 0) {
+                    std::vector<uint8_t> kept;
+                    const uint8_t* src = ts.data();
+                    size_t srcN = n;
+                    if (demuxService) {
+                        demux.filter(ts.data(), n, kept);
+                        src = kept.data();
+                        srcN = kept.size();
+                        if (!ffmpegStarted && demux.pmtSeen()) {
+                            svcVideoPid = demux.videoPid();
+                            svcAudioPid = demux.audioPid();
+                            char diag[160];
+                            std::snprintf(diag, sizeof(diag), "linux demux: service=%u pmt=%u video_pid=%d audio_pid=%d",
+                                          static_cast<unsigned>(serviceId), static_cast<unsigned>(demux.pmtPid()),
+                                          svcVideoPid, svcAudioPid);
+                            dvbtDiagLog(diag);
+                            if (svcVideoPid < 0 && svcAudioPid < 0) {
+                                setMessage("This channel has no picture or sound stream");
+                                break;
+                            }
+                            if (!startFfmpeg()) break;
+                            const int fl = fcntl(inPipe[1], F_GETFL, 0);
+                            if (fl >= 0) fcntl(inPipe[1], F_SETFL, fl | O_NONBLOCK);
+                        }
+                        if (!ffmpegStarted) continue;
+                    }
+                    if (srcN == 0) continue;
                     if (pending.empty()) {
-                        pending.assign(ts.begin(), ts.begin() + static_cast<ptrdiff_t>(n));
+                        pending.assign(src, src + srcN);
                         pendingOff = 0;
                     } else {
-                        pending.insert(pending.end(), ts.begin(), ts.begin() + static_cast<ptrdiff_t>(n));
+                        pending.insert(pending.end(), src, src + srcN);
                     }
                     flushPending();
                     if (!pending.empty() && pendingOff == 0 && pending.size() > kPendingLimit) {
@@ -1350,11 +1595,37 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
             if (canQueue && (fds[0].revents & (POLLIN | POLLHUP | POLLERR))) {
                 const ssize_t n = ::read(tsFd, ts.data(), ts.size());
                 if (n > 0) {
+                    std::vector<uint8_t> kept;
+                    const uint8_t* src = ts.data();
+                    size_t srcN = static_cast<size_t>(n);
+                    if (demuxService) {
+                        demux.filter(ts.data(), static_cast<size_t>(n), kept);
+                        src = kept.data();
+                        srcN = kept.size();
+                        if (!ffmpegStarted && demux.pmtSeen()) {
+                            svcVideoPid = demux.videoPid();
+                            svcAudioPid = demux.audioPid();
+                            char diag[160];
+                            std::snprintf(diag, sizeof(diag), "linux demux: service=%u pmt=%u video_pid=%d audio_pid=%d",
+                                          static_cast<unsigned>(serviceId), static_cast<unsigned>(demux.pmtPid()),
+                                          svcVideoPid, svcAudioPid);
+                            dvbtDiagLog(diag);
+                            if (svcVideoPid < 0 && svcAudioPid < 0) {
+                                setMessage("This channel has no picture or sound stream");
+                                break;
+                            }
+                            if (!startFfmpeg()) break;
+                            const int fl = fcntl(inPipe[1], F_GETFL, 0);
+                            if (fl >= 0) fcntl(inPipe[1], F_SETFL, fl | O_NONBLOCK);
+                        }
+                        if (!ffmpegStarted) continue;
+                    }
+                    if (srcN == 0) continue;
                     if (pending.empty()) {
-                        pending.assign(ts.begin(), ts.begin() + n);
+                        pending.assign(src, src + srcN);
                         pendingOff = 0;
                     } else {
-                        pending.insert(pending.end(), ts.begin(), ts.begin() + n);
+                        pending.insert(pending.end(), src, src + srcN);
                     }
                     flushPending();
                     if (!pending.empty() && pendingOff == 0 && pending.size() > kPendingLimit) {
@@ -1373,6 +1644,11 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
         if (loopFile) std::this_thread::sleep_for(std::chrono::milliseconds(4));
     }
 
+    if (!ffmpegStarted) {
+        if (inPipe[0] >= 0) ::close(inPipe[0]);
+        if (videoPipe[1] >= 0) ::close(videoPipe[1]);
+        if (audioPipe[1] >= 0) ::close(audioPipe[1]);
+    }
     if (inPipe[1] >= 0) {
         ::close(inPipe[1]);
         inPipe[1] = -1;

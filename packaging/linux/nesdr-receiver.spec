@@ -3,7 +3,7 @@
 %global appdir /usr/lib/nesdr-receiver
 
 Name:           nesdr-receiver
-Version:        1.0.27
+Version:        1.0.28
 Release:        1%{?dist}
 Summary:        SDR receiver for the Nooelec NESDR SMArt v5
 
@@ -88,8 +88,8 @@ exit 0
 %{_datadir}/applications/nesdr-receiver.desktop
 
 %changelog
-* Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.27-1
-- Linux TV: clear the previous channel picture on channel change, add -nostdin to ffmpeg
+* Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.28-1
+- Linux TV: decode only the selected service video and audio PIDs so picture and sound match
 
 * Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.25-1
 - Enable unified userspace libusb-1.0 DVB-T driver on Linux (fixes multiplex lock)
