@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build the NESDR Receiver Linux RPM and DEB packages (v24).
+# Build the NESDR Receiver Linux RPM and DEB packages (v25).
 #
 # Usage: packaging/linux/build-packages.sh [OUTPUT_DIR]
 #
 # Produces:
-#   nesdr-receiver-1.0.24-1.x86_64.rpm
-#   nesdr-receiver_1.0.24_amd64.deb
+#   nesdr-receiver-1.0.25-1.x86_64.rpm
+#   nesdr-receiver_1.0.25_amd64.deb
 #
 # Both packages contain the application, its fonts and databases, the udev rule
 # for the NESDR SMArt v5, and the LGPL FFmpeg/ffplay binaries used for TV
@@ -16,7 +16,7 @@
 # the FFmpeg download (the FFmpeg archive is cached in packaging/linux/ffmpeg/).
 set -euo pipefail
 
-VERSION=1.0.24
+VERSION=1.0.25
 RELEASE=1
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -71,6 +71,7 @@ else
 fi
 
 # --- DEB --------------------------------------------------------------------
+rm -rf "$WORK/deb-build"
 cmake -S "$SRC" -B "$WORK/deb-build" -DCMAKE_BUILD_TYPE=Release -DNESDR_ASSET_DIR=/usr/lib/nesdr-receiver -DNESDR_ENABLE_RTLSDR=OFF
 cmake --build "$WORK/deb-build" --parallel "$(nproc)"
 
@@ -91,7 +92,7 @@ install -m 0644 "$SRC/scripts/linux/99-nesdr-smart-v5.rules" "$DEBROOT/usr/lib/u
 install -m 0644 "$HERE/nesdr-receiver.desktop" "$DEBROOT/usr/share/applications/nesdr-receiver.desktop"
 install -m 0644 "$SRC/README.md" "$DEBROOT/usr/share/doc/nesdr-receiver/README.md"
 
-DEPS="libc6, libstdc++6, libgcc-s1, libglfw3 (>= 3.3) | libglfw3-wayland | libglfw3-x11, libopengl0, librtlsdr0 | librtlsdr2, libcurl4t64 | libcurl4, libgl1"
+DEPS="libc6, libstdc++6, libgcc-s1, libglfw3 (>= 3.3) | libglfw3-wayland | libglfw3-x11, libopengl0, librtlsdr0 | librtlsdr2, libusb-1.0-0, libcurl4t64 | libcurl4, libgl1"
 cat > "$DEBROOT/DEBIAN/control" <<EOF
 Package: nesdr-receiver
 Version: $VERSION-$RELEASE

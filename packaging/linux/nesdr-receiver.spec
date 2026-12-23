@@ -3,12 +3,12 @@
 %global appdir /usr/lib/nesdr-receiver
 
 Name:           nesdr-receiver
-Version:        1.0.24
+Version:        1.0.25
 Release:        1%{?dist}
 Summary:        SDR receiver for the Nooelec NESDR SMArt v5
 
 License:        LicenseRef-NESDR-Receiver AND LGPL-3.0-or-later AND GPL-2.0-or-later
-URL:            https://github.com/dcforemanuk/NESDR-Receiver
+URL:            https://github.com/ckenthusiast/NESDR-Receiver
 Source0:        %{name}-%{version}.tar.gz
 Source1:        ffmpeg-linux-lgpl.tar.xz
 
@@ -19,6 +19,7 @@ BuildRequires:  pkgconf-pkg-config
 BuildRequires:  glfw-devel
 BuildRequires:  libglvnd-devel
 BuildRequires:  libcurl-devel
+BuildRequires:  libusb1-devel
 BuildRequires:  alsa-lib-devel
 BuildRequires:  pulseaudio-libs-devel
 BuildRequires:  tar
@@ -26,6 +27,7 @@ BuildRequires:  xz
 
 Requires:       glfw
 Requires:       rtl-sdr
+Requires:       libusb1
 Requires:       libcurl
 Requires:       libglvnd-opengl
 
@@ -86,5 +88,9 @@ exit 0
 %{_datadir}/applications/nesdr-receiver.desktop
 
 %changelog
+* Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.25-1
+- Enable unified userspace libusb-1.0 DVB-T driver on Linux (fixes multiplex lock)
+- Add +/-166.667 kHz DVB-T offset retries and increase kernel /dev/dvb fallback timeout
+
 * Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.24-1
 - v24 source; bundled LGPL FFmpeg/ffplay for TV playback; NESDR udev rule

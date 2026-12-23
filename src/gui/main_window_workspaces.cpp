@@ -223,9 +223,12 @@ void MainWindow::setWorkspace(Workspace next) {
         return;
     }
 #ifndef _WIN32
-    if (watchingDvbt() || drivers_.frontendPresent() || drivers_.dvbHoldsDongle()) requestSdrDriver();
-#endif
+    if (watchingDvbt()) leaveDvbtMode();
+    if (drivers_.dvbHoldsDongle()) requestSdrDriver();
     else if (!radio_.hardwareConnected() && radio_.sourceKind() != SourceKind::IqFile) radio_.autoConnect();
+#else
+    if (!radio_.hardwareConnected() && radio_.sourceKind() != SourceKind::IqFile) radio_.autoConnect();
+#endif
     applyWorkspaceTuning(next);
 }
 
@@ -1505,9 +1508,11 @@ void MainWindow::drawStatusWorkspace() {
 #else
     if (devices.empty() && (drivers_.donglePresent() || drivers_.frontendPresent())) {
         ImGui::BulletText("Dongle present  ·  tuner held by %s",
-                          drivers_.frontendPresent() || drivers_.dvbHoldsDongle() ? "dvb_usb_rtl28xxu" : "kernel driver");
+                          drivers_.dvbHoldsDongle() ? "dvb_usb_rtl28xxu"
+                                                    : (drivers_.libusbReady() ? "libusb (unified SDR + DVB-T)" : "kernel driver"));
     }
-    ImGui::Text("Driver owner  %s", drivers_.frontendPresent() || drivers_.dvbHoldsDongle() ? "dvb_usb_rtl28xxu" : "librtlsdr");
+    ImGui::Text("Driver owner  %s", drivers_.dvbHoldsDongle() ? "dvb_usb_rtl28xxu"
+                                                              : (drivers_.libusbReady() ? "libusb (unified SDR + DVB-T)" : "librtlsdr"));
     ImGui::TextWrapped("%s", drivers_.status().c_str());
     if (ImGui::Button("Detach DVB driver")) requestSdrDriver();
     ImGui::SameLine();

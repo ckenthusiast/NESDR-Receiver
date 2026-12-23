@@ -70,7 +70,7 @@ void MainWindow::startExplorerScan() {
     cfg.ppm = radio_.ppm();
     explorer_.setConfig(cfg);
 
-    if (sdrDriverHeld() || drivers_.dvbHoldsDongle() || drivers_.frontendPresent()) {
+    if (sdrDriverHeld() || drivers_.dvbHoldsDongle()) {
         explorerStartPending_ = true;
         requestSdrDriver();
         return;

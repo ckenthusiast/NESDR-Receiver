@@ -419,8 +419,8 @@ bool MainWindow::watchingDvbt() const {
 }
 
 bool MainWindow::sdrDriverHeld() const {
-    if (watchingDvbt()) return drivers_.frontendPresent() || drivers_.dvbtMode();
-    return drivers_.frontendPresent() || (!radio_.hardwareConnected() && drivers_.kernelDriverActive());
+    if (watchingDvbt()) return dvbt_.active() || drivers_.dvbHoldsDongle() || drivers_.dvbtMode();
+    return drivers_.dvbHoldsDongle() || (!radio_.hardwareConnected() && drivers_.kernelDriverActive());
 }
 
 void MainWindow::drawDriverNotice() {

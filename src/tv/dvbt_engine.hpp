@@ -18,8 +18,10 @@
 
 namespace nesdr {
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 class Rtl2832uUsbDvbt;
+#endif
+#ifdef _WIN32
 class WinBdaTuner;
 #endif
 
@@ -154,6 +156,8 @@ private:
     std::atomic<bool> pipePlayback_{false};
 #ifdef __linux__
     mutable std::mutex hwMu_;
+    std::unique_ptr<Rtl2832uUsbDvbt> usbTuner_;
+    bool usingUsbTuner_ = false;
     int frontendFd_ = -1;
     int demuxFd_ = -1;
     int dvrFd_ = -1;

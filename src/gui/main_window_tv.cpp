@@ -1,4 +1,5 @@
 #include "gui/main_window.hpp"
+#include "tv/rtl2832u_usb_dvbt.hpp"
 #include "tv/win_bda_tuner.hpp"
 
 #include "imgui.h"
@@ -112,9 +113,16 @@ void MainWindow::enterDvbtMode() {
     dab_.leave();
     drivers_.refresh();
 #ifndef _WIN32
-    const bool hardwarePath = radio_.hardwareConnected() || drivers_.frontendPresent() || drivers_.donglePresent();
-    if (hardwarePath && !drivers_.frontendPresent()) {
-        requestDvbDriver();
+    if (rtl2832uUsbDevicePresent(true)) {
+        // Unified libusb handoff (matches Windows): release librtlsdr so Rtl2832uUsbDvbt
+        // can open the same dongle directly without reattaching dvb_usb_rtl28xxu.
+        radio_.setHotplugPaused(true);
+        radio_.releaseHardware();
+    } else {
+        const bool hardwarePath = radio_.hardwareConnected() || drivers_.frontendPresent() || drivers_.donglePresent();
+        if (hardwarePath && !drivers_.frontendPresent()) {
+            requestDvbDriver();
+        }
     }
 #else
     // Unified WinUSB handoff: release librtlsdr so Rtl2832uUsbDvbt can open the same dongle directly.
@@ -129,7 +137,7 @@ void MainWindow::leaveDvbtMode() {
     dvbt_.leave();
     dvbtSwitchPending_ = false;
 #ifndef _WIN32
-    if (drivers_.frontendPresent() || drivers_.dvbtMode() || drivers_.kernelDriverActive()) {
+    if (drivers_.dvbHoldsDongle() || drivers_.dvbtMode() || drivers_.kernelDriverActive()) {
         requestSdrDriver();
     } else {
         radio_.setHotplugPaused(false);

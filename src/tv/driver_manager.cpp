@@ -2,8 +2,10 @@
 
 #include "tv/dvb_paths.hpp"
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 #include "tv/rtl2832u_usb_dvbt.hpp"
+#endif
+#ifdef _WIN32
 #include "tv/win_bda_tuner.hpp"
 #endif
 
@@ -202,10 +204,12 @@ DriverManager::~DriverManager() {
 void DriverManager::refresh() {
 #ifdef __linux__
     moduleLoaded_ = moduleIsLoaded();
-    frontendPresent_ = dvbtFrontendPresent();
-    libusbReady_ = usbReady();
+    const bool usbDvbtReady = rtl2832uUsbDevicePresent();
+    const bool kernelFePresent = !findDvbtAdapterDir().empty();
+    frontendPresent_ = usbDvbtReady || kernelFePresent;
+    libusbReady_ = usbDvbtReady || usbReady();
     const auto now = std::chrono::steady_clock::now();
-    if (frontendPresent_) {
+    if (kernelFePresent) {
         kernelActive_ = true;
     } else if (lastKernelProbe_.time_since_epoch().count() == 0 ||
                now - lastKernelProbe_ > std::chrono::milliseconds(400)) {
@@ -213,9 +217,12 @@ void DriverManager::refresh() {
         kernelActive_ = kernelDriverActive();
     }
     if (!switching_.load()) {
-        if (frontendPresent_) {
+        if (usbDvbtReady && !kernelActive_) {
+            dvbtMode_ = false;
+            setStatus("libusb ready (unified SDR + DVB-T)");
+        } else if (kernelFePresent) {
             dvbtMode_ = true;
-            setStatus("DVB-T driver ready  ·  " + dvbtFrontendPath());
+            setStatus("DVB-T driver ready  ·  " + (findDvbtAdapterDir() / "frontend0").string());
         } else if (dvbtMode_) {
             setStatus("DVB-T frontend is not present");
         } else {
@@ -285,7 +292,11 @@ bool DriverManager::kernelDriverActive() const {
 }
 
 bool DriverManager::dvbHoldsDongle() const {
-    return frontendPresent_ || kernelActive_;
+#ifdef __linux__
+    return kernelActive_ || !findDvbtAdapterDir().empty();
+#else
+    return kernelActive_;
+#endif
 }
 
 std::string DriverManager::status() const {

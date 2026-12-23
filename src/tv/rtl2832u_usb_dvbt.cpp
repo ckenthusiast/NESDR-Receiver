@@ -669,11 +669,17 @@ bool probeUsbDevice(bool& accessible, std::string& deviceName) {
                     libusb_get_string_descriptor_ascii(handle, desc.iProduct,
                                                        reinterpret_cast<unsigned char*>(prod), sizeof(prod) - 1);
                 }
+                const char* tag =
+#ifdef _WIN32
+                    " (WinUSB)";
+#else
+                    " (libusb)";
+#endif
                 if (prod[0] != '\0') {
-                    deviceName = std::string(prod) + " (WinUSB)";
+                    deviceName = std::string(prod) + tag;
                 } else {
                     char buf[64];
-                    std::snprintf(buf, sizeof(buf), "RTL2832U %04x:%04x (WinUSB)", foundVid, foundPid);
+                    std::snprintf(buf, sizeof(buf), "RTL2832U %04x:%04x%s", foundVid, foundPid, tag);
                     deviceName = buf;
                 }
                 libusb_close(handle);
@@ -722,14 +728,20 @@ bool rtl2832uUsbDevicePresent(bool forceRefresh) {
 }
 
 std::string rtl2832uUsbDeviceName() {
+    const char* fallbackName =
+#ifdef _WIN32
+        "RTL2832U (WinUSB)";
+#else
+        "RTL2832U (libusb)";
+#endif
     if (gActiveUsbDvbtCount.load() > 0) {
         std::lock_guard<std::mutex> lock(gUsbLifecycleMu);
         if (!gActiveDeviceName.empty()) return gActiveDeviceName;
-        return "RTL2832U (WinUSB)";
+        return fallbackName;
     }
     std::lock_guard<std::mutex> lock(gUsbLifecycleMu);
     if (gActiveUsbDvbtCount.load() > 0) {
-        return gActiveDeviceName.empty() ? "RTL2832U (WinUSB)" : gActiveDeviceName;
+        return gActiveDeviceName.empty() ? fallbackName : gActiveDeviceName;
     }
     bool ok = false;
     std::string name;
@@ -764,8 +776,9 @@ struct Rtl2832uUsbDvbt::Impl {
         if (!dev) return LIBUSB_ERROR_NO_DEVICE;
         const bool isWrite = (index & 0x0010u) != 0;
         const uint8_t reqType = static_cast<uint8_t>(
-            LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE |
-            (isWrite ? LIBUSB_ENDPOINT_OUT : LIBUSB_ENDPOINT_IN));
+            static_cast<unsigned>(LIBUSB_REQUEST_TYPE_VENDOR) |
+            static_cast<unsigned>(LIBUSB_RECIPIENT_DEVICE) |
+            static_cast<unsigned>(isWrite ? LIBUSB_ENDPOINT_OUT : LIBUSB_ENDPOINT_IN));
         const int rc = libusb_control_transfer(dev, reqType, 0, value, index, data, size, 1000);
         if (rc < 0) return rc;
         return 0;
@@ -1499,11 +1512,17 @@ bool Rtl2832uUsbDvbt::openAndTune(double centerHz, int bandwidthHz, const std::f
                             libusb_get_string_descriptor_ascii(impl_->dev, desc.iProduct,
                                                                reinterpret_cast<unsigned char*>(prod), sizeof(prod) - 1);
                         }
+                        const char* tag =
+#ifdef _WIN32
+                            " (WinUSB)";
+#else
+                            " (libusb)";
+#endif
                         if (prod[0] != '\0') {
-                            gActiveDeviceName = std::string(prod) + " (WinUSB)";
+                            gActiveDeviceName = std::string(prod) + tag;
                         } else {
                             char buf[64];
-                            std::snprintf(buf, sizeof(buf), "RTL2832U %04x:%04x (WinUSB)", foundVid, foundPid);
+                            std::snprintf(buf, sizeof(buf), "RTL2832U %04x:%04x%s", foundVid, foundPid, tag);
                             gActiveDeviceName = buf;
                         }
                     }
@@ -1524,7 +1543,13 @@ bool Rtl2832uUsbDvbt::openAndTune(double centerHz, int bandwidthHz, const std::f
             }
 
 #ifndef _WIN32
-            libusb_set_auto_detach_kernel_driver(impl_->dev, 1);
+            // Detach dvb_usb_rtl28xxu explicitly without auto-reattach so closing DVB-T
+            // leaves the dongle ready for librtlsdr without kernel driver thrashing.
+            for (int iface = 0; iface <= 1; ++iface) {
+                if (libusb_kernel_driver_active(impl_->dev, iface) == 1) {
+                    libusb_detach_kernel_driver(impl_->dev, iface);
+                }
+            }
 #endif
             const int claimRc = libusb_claim_interface(impl_->dev, 0);
             if (claimRc != 0) {
@@ -1557,69 +1582,82 @@ bool Rtl2832uUsbDvbt::openAndTune(double centerHz, int bandwidthHz, const std::f
             readerThread_ = std::thread([this] { bulkReaderLoop(); });
         }
 
-        // Pause TS enqueueing while retuning and resetting EPA FIFO
-        tuning_ = true;
-
-        const uint32_t freqHz = static_cast<uint32_t>(std::llround(centerHz));
-        std::string tuneErr;
-        if (impl_->setFrontend(freqHz, bandwidthHz, tuneErr) != 0) {
-            tuning_ = false;
-            setError(tuneErr);
-            char buf[192];
-            std::snprintf(buf, sizeof(buf), "setFrontend(%.3f MHz, %d Hz) FAILED: %s",
-                          centerHz / 1e6, bandwidthHz, tuneErr.c_str());
-            dvbtDiagLog(buf);
-            return false;
-        }
-
-        // Flush stale packets and reset TS aligner AFTER setFrontend + EPA reset
-        {
-            std::lock_guard<std::mutex> lock(tsMu_);
-            tsQueue_.clear();
-        }
-        tsBytesReceived_ = 0;
-        rawBytesReceived_ = 0;
-        alignerReset_ = true;
-        tuning_ = false;
-
-        tunedHz_ = centerHz;
-        tunedBwHz_ = bandwidthHz;
     }
 
-    // Adaptive COFDM lock wait:
-    // - Empty channels (FSM < 7 after 900 ms) bail early so scanning stays fast.
-    // - Channels with carrier detected (FSM >= 7) get up to 2500 ms to reach FSM == 11 (full lock).
-    const auto t0 = std::chrono::steady_clock::now();
-    const auto noCarrierDeadline = t0 + std::chrono::milliseconds(900);
-    const auto fullLockDeadline = t0 + std::chrono::milliseconds(2500);
+    // Try nominal center frequency first; if carrier is detected (FSM >= 7) but full lock
+    // is not reached, also try the standard +/-166.667 kHz DVB-T channel offsets (used on
+    // UK Freeview multiplexes to avoid co-channel interference).
+    const double offsetsHz[3] = {0.0, 166667.0, -166667.0};
     Rtl2832uDvbtStats best{};
 
-    while (std::chrono::steady_clock::now() < fullLockDeadline) {
+    for (int attempt = 0; attempt < 3; ++attempt) {
         if (cancelled && cancelled()) return false;
-        Rtl2832uDvbtStats st{};
-        bool ok = false;
+        if (attempt > 0 && best.fsmStage < 7) break;
+
+        const double tryHz = centerHz + offsetsHz[attempt];
         {
             std::lock_guard<std::mutex> opLock(opMu_);
-            if (open_.load() && impl_) ok = impl_->readStatus(st);
-        }
-        if (ok) {
-            if (st.fsmStage >= best.fsmStage) best = st;
-            if (st.hasLock) {
-                std::lock_guard<std::mutex> lock(statsMu_);
-                lastTuneStats_ = st;
+            if (!open_.load() || !impl_) return false;
+            tuning_ = true;
+
+            const uint32_t freqHz = static_cast<uint32_t>(std::llround(tryHz));
+            std::string tuneErr;
+            if (impl_->setFrontend(freqHz, bandwidthHz, tuneErr) != 0) {
+                tuning_ = false;
+                setError(tuneErr);
                 char buf[192];
-                std::snprintf(buf, sizeof(buf),
-                              "LOCK %.3f MHz: FSM=%u sig=%.1f dBm snr=%.1f dB filCal=%u if=%u Hz",
-                              centerHz / 1e6, st.fsmStage, st.signalDb, st.snrDb,
-                              impl_->filCalCode, impl_->intFreqHz);
+                std::snprintf(buf, sizeof(buf), "setFrontend(%.3f MHz, %d Hz) FAILED: %s",
+                              tryHz / 1e6, bandwidthHz, tuneErr.c_str());
                 dvbtDiagLog(buf);
-                return true;
+                return false;
             }
+
+            {
+                std::lock_guard<std::mutex> lock(tsMu_);
+                tsQueue_.clear();
+            }
+            tsBytesReceived_ = 0;
+            rawBytesReceived_ = 0;
+            alignerReset_ = true;
+            tuning_ = false;
+
+            tunedHz_ = tryHz;
+            tunedBwHz_ = bandwidthHz;
         }
-        if (best.fsmStage < 7 && std::chrono::steady_clock::now() >= noCarrierDeadline) {
-            break;
+
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto noCarrierDeadline = t0 + std::chrono::milliseconds(900);
+        const auto fullLockDeadline = t0 + std::chrono::milliseconds(attempt == 0 ? 2200 : 1800);
+        Rtl2832uDvbtStats attemptBest{};
+
+        while (std::chrono::steady_clock::now() < fullLockDeadline) {
+            if (cancelled && cancelled()) return false;
+            Rtl2832uDvbtStats st{};
+            bool ok = false;
+            {
+                std::lock_guard<std::mutex> opLock(opMu_);
+                if (open_.load() && impl_) ok = impl_->readStatus(st);
+            }
+            if (ok) {
+                if (st.fsmStage >= attemptBest.fsmStage) attemptBest = st;
+                if (st.fsmStage >= best.fsmStage) best = st;
+                if (st.hasLock) {
+                    std::lock_guard<std::mutex> lock(statsMu_);
+                    lastTuneStats_ = st;
+                    char buf[192];
+                    std::snprintf(buf, sizeof(buf),
+                                  "LOCK %.3f MHz (off=%+.0f kHz): FSM=%u sig=%.1f dBm snr=%.1f dB filCal=%u if=%u Hz",
+                                  tryHz / 1e6, offsetsHz[attempt] / 1e3, st.fsmStage, st.signalDb, st.snrDb,
+                                  impl_->filCalCode, impl_->intFreqHz);
+                    dvbtDiagLog(buf);
+                    return true;
+                }
+            }
+            if (attemptBest.fsmStage < 7 && std::chrono::steady_clock::now() >= noCarrierDeadline) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 
     {
