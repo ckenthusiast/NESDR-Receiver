@@ -2,6 +2,7 @@
 
 #include "dab/dab_bands.hpp"
 #include "freqdb/freq_db.hpp"
+#include "radio/cb_channels.hpp"
 #include "radio/ham_bands.hpp"
 #include "record/audio_player.hpp"
 #include "util/paths.hpp"
@@ -106,6 +107,8 @@ void MainWindow::drawRibbon() {
     ImGui::SameLine();
     ribbonButton("HAM", Workspace::Ham, 0);
     ImGui::SameLine();
+    ribbonButton("CB", Workspace::Cb, 0);
+    ImGui::SameLine();
     ribbonButton("DAB/DAB+", Workspace::Dab, 0);
     ImGui::SameLine();
     ribbonButton("TV", Workspace::Tv, 0);
@@ -188,6 +191,7 @@ void MainWindow::drawWorkspace() {
         case Workspace::Vhf: drawVhfWorkspace(); break;
         case Workspace::Uhf: drawUhfWorkspace(); break;
         case Workspace::Ham: drawHamWorkspace(); break;
+        case Workspace::Cb: drawCbWorkspace(); break;
         case Workspace::Dab: drawDabWorkspace(); break;
         case Workspace::Tv: drawTvWorkspace(); break;
         case Workspace::RfScanner: drawRfScannerWorkspace(); break;
@@ -201,6 +205,10 @@ void MainWindow::drawWorkspace() {
 
 void MainWindow::setWorkspace(Workspace next) {
     if (next == workspace_) return;
+    if (workspace_ == Workspace::Cb) {
+        cbScanning_ = false;
+        rememberCbDemod();
+    }
     noteDiagnostic(std::string("Workspace ") + workspaceLabel(next));
     if (workspaceIsPassive(next)) {
         radio_.setHamReceive(false);
@@ -340,6 +348,26 @@ void MainWindow::applyWorkspaceTuning(Workspace workspace) {
             cfg.squelchEnabled = cfg.mode == DemodMode::NFM;
             radio_.setDemod(cfg);
         }
+    } else if (workspace == Workspace::Cb) {
+        radio_.setDirectSampling(DirectSampling::Disabled);
+        const auto plans = cbPlansFor(radio_.region());
+        if (cbPlan_ < 0 || cbPlan_ >= static_cast<int>(plans.size())) cbPlan_ = 0;
+        const auto channels = cbChannels(plans[static_cast<size_t>(cbPlan_)]);
+        const CbChannel* current = cbChannelForFrequency(channels, radio_.vfoHz());
+        if (!current) current = findCbChannel(channels, cbChannel_);
+        if (!current) current = findCbChannel(channels, 19);
+        if (!cbModeAllowed(cbMode_)) {
+            cbMode_ = defaultCbMode(radio_.region());
+            cbBandwidthHz_ = defaultCbBandwidth(cbMode_, radio_.region());
+        }
+        if (cbBandwidthHz_ <= 0.0f) cbBandwidthHz_ = defaultCbBandwidth(cbMode_, radio_.region());
+        if (current) tuneCbChannel(current->number, true);
+        cfg = radio_.demod();
+        cfg.mode = cbMode_;
+        cfg.bandwidthHz = cbBandwidthHz_;
+        cfg.squelchEnabled = true;
+        radio_.setDemod(cfg);
+        radio_.setDirectSampling(DirectSampling::Disabled);
     }
 }
 

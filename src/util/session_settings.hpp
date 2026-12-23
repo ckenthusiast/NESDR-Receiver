@@ -25,6 +25,10 @@ struct SessionSettings {
     Workspace workspace = Workspace::Fm;
     std::string dabService;
     std::string tvChannel;
+    std::string cbPlan = "cept";
+    int cbChannel = 19;
+    DemodMode cbMode = DemodMode::WFM;  // WFM means no CB mode has been saved yet.
+    float cbBandwidthHz = 0.0f;
     bool drawerOpen = true;
     int drawerTab = 1;  // 0 scan, 1 bookmarks, 2 recordings
     float drawerHeight = 220.0f;
