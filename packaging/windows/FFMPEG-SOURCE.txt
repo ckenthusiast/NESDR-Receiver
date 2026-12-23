@@ -1,0 +1,9 @@
+FFmpeg Windows x64 LGPL Build Bundled with NESDR Receiver
+==========================================================
+Build:    ffmpeg-n8.1-latest-win64-lgpl-8.1.zip (FFmpeg n8.1.4)
+Licence:  LGPL v3.0 (see FFMPEG-LICENSE.txt)
+Provider: BtbN/FFmpeg-Builds (official FFmpeg.org recommended Windows builds)
+Source:   https://github.com/BtbN/FFmpeg-Builds
+          https://ffmpeg.org/download.html
+Archive SHA-256 (verified against published checksums.sha256):
+  aee0cf24bf40510e5562df1ac20ba162d88b64956454c6afefb9046aea3cdfcf
