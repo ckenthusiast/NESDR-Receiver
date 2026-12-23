@@ -3,6 +3,7 @@
 #include "freqdb/freq_db.hpp"
 #include "gui/theme.hpp"
 #include "radio/band_plan.hpp"
+#include "radio/cb_channels.hpp"
 #include "scanner/signal_class.hpp"
 #include "record/audio_player.hpp"
 #include "sdr/device_manager.hpp"
@@ -123,6 +124,15 @@ bool MainWindow::init() {
     ensureDir(session_.recordingsPath);
     workspace_ = session_.workspace;
     sidebarTab_ = static_cast<int>(workspace_);
+    cbChannel_ = session_.cbChannel >= 1 && session_.cbChannel <= 40 ? session_.cbChannel : 19;
+    cbPlan_ = session_.cbPlan == "uk81" ? 1 : 0;
+    cbMode_ = cbModeAllowed(session_.cbMode) ? session_.cbMode : defaultCbMode(session_.region);
+    cbBandwidthHz_ = session_.cbBandwidthHz > 0.0f ? session_.cbBandwidthHz
+                                                   : defaultCbBandwidth(cbMode_, session_.region);
+    if (workspace_ == Workspace::Cb && cbModeAllowed(session_.mode)) {
+        cbMode_ = session_.mode;
+        if (session_.bandwidthHz > 0.0f) cbBandwidthHz_ = session_.bandwidthHz;
+    }
     sidebarPicked_ = false;
     drawerOpen_ = session_.drawerOpen;
     drawerTab_ = session_.drawerTab;
@@ -271,6 +281,13 @@ bool MainWindow::init() {
         enterTvTab();
         if (!session_.tvChannel.empty()) requestTvChannel(session_.tvChannel);
     } else if (!workspaceIsPassive(workspace_)) {
+        if (workspace_ == Workspace::Cb) {
+            cbPlan_ = session_.cbPlan == "uk81" && radio_.region() != Region::UsNa ? 1 : 0;
+            if (!cbModeAllowed(session_.cbMode)) {
+                cbMode_ = defaultCbMode(radio_.region());
+                cbBandwidthHz_ = defaultCbBandwidth(cbMode_, radio_.region());
+            }
+        }
         applyWorkspaceTuning(workspace_);
         radio_.setHamReceive(workspace_ == Workspace::Ham);
     }
@@ -305,6 +322,11 @@ void MainWindow::persist() {
     session_.workspace = workspace_;
     session_.dabService = dab_.status().serviceLabel;
     session_.tvChannel = dvbt_.status().playingName;
+    if (workspace_ == Workspace::Cb) rememberCbDemod();
+    session_.cbPlan = cbPlan_ == 1 && radio_.region() != Region::UsNa ? "uk81" : "cept";
+    session_.cbChannel = cbChannel_;
+    session_.cbMode = cbMode_;
+    session_.cbBandwidthHz = cbBandwidthHz_;
     if (session_.tvChannel.empty()) session_.tvChannel = pendingTvChannel_.pending;
     session_.drawerOpen = drawerOpen_;
     session_.drawerTab = drawerTab_;
@@ -335,6 +357,8 @@ void MainWindow::applyRegion(Region r) {
     auto cfg = radio_.demod();
     cfg.deemphasisUs = defaultDeemphasisUs(r);
     radio_.setDemod(cfg);
+    if (r == Region::UsNa) cbPlan_ = 0;
+    if (workspace_ == Workspace::Cb) applyWorkspaceTuning(Workspace::Cb);
 }
 
 void MainWindow::tuneBookmark(const Bookmark& b) {
@@ -427,7 +451,7 @@ bool MainWindow::sdrDriverHeld() const {
 void MainWindow::drawDriverNotice() {
     if (workspace_ != Workspace::Fm && workspace_ != Workspace::Am && workspace_ != Workspace::Sw &&
         workspace_ != Workspace::Vhf && workspace_ != Workspace::Uhf && workspace_ != Workspace::Ham &&
-        workspace_ != Workspace::Dab && workspace_ != Workspace::RfScanner) {
+        workspace_ != Workspace::Cb && workspace_ != Workspace::Dab && workspace_ != Workspace::RfScanner) {
         return;
     }
     if (!sdrDriverHeld() && !drivers_.switching()) return;
@@ -504,6 +528,7 @@ void MainWindow::frame() {
     radio_.tickScanner();
     radio_.tickSeekScan();
     radio_.tickAutomation();
+    tickCbScan();
     radio_.freqDb().pollEibiSync();
     civilian_.pollSync();
     dab_.tick();

@@ -50,6 +50,7 @@ private:
     void drawVhfWorkspace();
     void drawUhfWorkspace();
     void drawHamWorkspace();
+    void drawCbWorkspace();
     void drawDabWorkspace();
     void drawTvWorkspace();
     void drawRfScannerWorkspace();
@@ -73,6 +74,9 @@ private:
     void applyWorkspaceTuning(Workspace workspace);
     void listenToFrequency(double hz, DemodMode mode, float bandwidthHz);
     void tuneHamFrequency(double hz, DemodMode mode, float bandwidthHz);
+    void tuneCbChannel(int channel, bool keepMode);
+    void rememberCbDemod();
+    void tickCbScan();
     void toggleTvFullscreen();
     void toggleStationFavourite(const std::string& name, double hz, DemodMode mode, float bandwidthHz,
                                 const std::string& group);
@@ -295,6 +299,14 @@ private:
     int hamStepHz_ = 100;
     int hamListTab_ = 0;
     char hamQuery_[64] = {};
+    double cbHz_ = 27.185e6;
+    int cbChannel_ = 19;
+    int cbPlan_ = 0;
+    DemodMode cbMode_ = DemodMode::NFM;
+    float cbBandwidthHz_ = 10000.0f;
+    bool cbScanning_ = false;
+    double cbScanHoldUntil_ = 0.0;
+    std::string cbScanStatus_;
 };
 
 }  // namespace nesdr

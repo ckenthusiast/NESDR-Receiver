@@ -37,6 +37,10 @@ bool loadSession(const std::filesystem::path& path, SessionSettings& out) {
         }
         out.dabService = j.value("dab_service", out.dabService);
         out.tvChannel = j.value("tv_channel", out.tvChannel);
+        out.cbPlan = j.value("cb_plan", out.cbPlan);
+        out.cbChannel = j.value("cb_channel", out.cbChannel);
+        out.cbMode = demodModeFromName(j.value("cb_mode", std::string(demodModeName(out.cbMode))));
+        out.cbBandwidthHz = j.value("cb_bandwidth_hz", out.cbBandwidthHz);
         out.drawerOpen = j.value("drawer_open", out.drawerOpen);
         out.drawerTab = j.value("drawer_tab", out.drawerTab);
         out.drawerHeight = j.value("drawer_height", out.drawerHeight);
@@ -80,6 +84,10 @@ bool saveSession(const std::filesystem::path& path, const SessionSettings& s) {
     j["workspace"] = workspaceId(s.workspace);
     j["dab_service"] = s.dabService;
     j["tv_channel"] = s.tvChannel;
+    j["cb_plan"] = s.cbPlan;
+    j["cb_channel"] = s.cbChannel;
+    j["cb_mode"] = demodModeName(s.cbMode);
+    j["cb_bandwidth_hz"] = s.cbBandwidthHz;
     j["drawer_open"] = s.drawerOpen;
     j["drawer_tab"] = s.drawerTab;
     j["drawer_height"] = s.drawerHeight;

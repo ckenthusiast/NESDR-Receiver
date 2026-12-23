@@ -85,6 +85,7 @@ set(NESDR_CORE_SOURCES
   src/scanner/band_sweep.cpp
   src/radio/band_plan.cpp
   src/radio/ham_bands.cpp
+  src/radio/cb_channels.cpp
   src/scanner/snr_detect.cpp
   src/scanner/seek_scan.cpp
   src/util/recording_name.cpp
@@ -296,6 +297,7 @@ if(NESDR_BUILD_GUI)
     src/gui/main_window_explorer.cpp
     src/gui/main_window_workspaces.cpp
     src/gui/main_window_ham.cpp
+    src/gui/main_window_cb.cpp
     src/gui/stb_image_impl.cpp
   )
   target_include_directories(nesdr-receiver PRIVATE ${miniaudio_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
@@ -356,6 +358,7 @@ if(NESDR_BUILD_TESTS)
     tests/test_rf_explorer.cpp
     tests/test_workspace.cpp
     tests/test_ham.cpp
+    tests/test_cb.cpp
     tests/test_rtl2832u_usb_dvbt.cpp
     tests/test_main.cpp
   )

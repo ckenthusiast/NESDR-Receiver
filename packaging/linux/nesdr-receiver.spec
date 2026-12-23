@@ -3,7 +3,7 @@
 %global appdir /usr/lib/nesdr-receiver
 
 Name:           nesdr-receiver
-Version:        1.0.32
+Version:        1.0.33
 Release:        1%{?dist}
 Summary:        SDR receiver for the Nooelec NESDR SMArt v5
 
@@ -88,6 +88,9 @@ exit 0
 %{_datadir}/applications/nesdr-receiver.desktop
 
 %changelog
+* Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.33-1
+- Add a dedicated CB dashboard for UK/EU and US/NA 27 MHz channels, separate from HAM
+
 * Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.32-1
 - Recordings: add Download WAV so a copy can be saved without moving the original
 

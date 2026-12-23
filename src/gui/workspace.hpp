@@ -16,10 +16,11 @@ enum class Workspace {
     Database = 8,
     Recordings = 9,
     Status = 10,
-    Ham = 11
+    Ham = 11,
+    Cb = 12
 };
 
-constexpr int kWorkspaceCount = 12;
+constexpr int kWorkspaceCount = 13;
 
 const char* workspaceId(Workspace workspace);
 const char* workspaceLabel(Workspace workspace);
