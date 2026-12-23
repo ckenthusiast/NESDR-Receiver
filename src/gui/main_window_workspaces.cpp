@@ -1456,8 +1456,9 @@ void MainWindow::drawRecordingsWorkspace() {
         if (!matchesQuery(rec.name, recordingQuery_)) continue;
         ImGui::PushID(wavIndex);
         ImGui::PushID(rec.path.string().c_str());
-        if (ImGui::Selectable(rec.name.c_str(), selectedRecording_ == rec.path.string())) selectedRecording_ = rec.path.string();
-        ImGui::SameLine();
+        if (ImGui::Selectable(rec.name.c_str(), selectedRecording_ == rec.path.string())) {
+            selectedRecording_ = rec.path.string();
+        }
         if (ImGui::SmallButton("Play")) {
             radio_.audioPlayer().load(rec.path);
             radio_.audioPlayer().play();
@@ -1476,10 +1477,54 @@ void MainWindow::drawRecordingsWorkspace() {
             }
         }
         ImGui::SameLine();
+#ifndef _WIN32
+        if (ImGui::SmallButton("Download WAV")) {
+            wavDownloadSource_ = rec.path.string();
+            const auto dest = defaultWavDownloadPath(rec.path);
+            std::snprintf(wavDownloadDest_, sizeof(wavDownloadDest_), "%s", dest.string().c_str());
+            wavDownloadOpen_ = true;
+            wavDownloadStatus_.clear();
+        }
+        ImGui::SameLine();
+#endif
         if (ImGui::SmallButton("Delete")) std::filesystem::remove(rec.path);
         ImGui::PopID();
         ImGui::PopID();
     }
+#ifndef _WIN32
+    if (wavDownloadOpen_) ImGui::OpenPopup("Save WAV recording");
+    if (ImGui::BeginPopupModal("Save WAV recording", &wavDownloadOpen_, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Save a copy of this WAV. The original recording stays in place.");
+        ImGui::TextWrapped("%s", wavDownloadSource_.c_str());
+        ImGui::SetNextItemWidth(520);
+        ImGui::InputText("Save as", wavDownloadDest_, sizeof(wavDownloadDest_));
+        if (ImGui::Button("Use Downloads folder")) {
+            const auto dest = defaultWavDownloadPath(wavDownloadSource_);
+            std::snprintf(wavDownloadDest_, sizeof(wavDownloadDest_), "%s", dest.string().c_str());
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Save")) {
+            std::string error;
+            if (copyWavDownload(wavDownloadSource_, wavDownloadDest_, error)) {
+                wavDownloadStatus_ = std::string("Saved copy to ") + wavDownloadDest_;
+                wavDownloadOpen_ = false;
+                ImGui::CloseCurrentPopup();
+            } else {
+                wavDownloadStatus_ = error;
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+            wavDownloadOpen_ = false;
+            ImGui::CloseCurrentPopup();
+        }
+        if (!wavDownloadStatus_.empty()) ImGui::TextWrapped("%s", wavDownloadStatus_.c_str());
+        ImGui::EndPopup();
+    }
+    if (!wavDownloadOpen_ && !wavDownloadStatus_.empty()) {
+        ImGui::TextWrapped("%s", wavDownloadStatus_.c_str());
+    }
+#endif
     if (wavs.empty()) ImGui::TextDisabled("No WAV recordings yet.");
     ImGui::Separator();
     ImGui::TextUnformatted("IQ captures");

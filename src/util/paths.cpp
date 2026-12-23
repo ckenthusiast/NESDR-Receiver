@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <fstream>
 #include <iomanip>
 #include <sstream>
 
@@ -66,8 +67,72 @@ fs::path recordingsDir() {
     return dir;
 }
 
+fs::path downloadsDir() {
+#ifdef _WIN32
+    const char* profile = std::getenv("USERPROFILE");
+    fs::path base = profile && *profile ? fs::path(profile) : fs::current_path();
+    auto dir = base / "Downloads";
+#else
+    fs::path dir;
+    const char* home = std::getenv("HOME");
+    const fs::path homePath = home && *home ? fs::path(home) : fs::current_path();
+    const char* xdgConfig = std::getenv("XDG_CONFIG_HOME");
+    const fs::path userDirs = (xdgConfig && *xdgConfig ? fs::path(xdgConfig) : homePath / ".config") / "user-dirs.dirs";
+    std::ifstream in(userDirs);
+    std::string line;
+    while (in && std::getline(in, line)) {
+        const std::string key = "XDG_DOWNLOAD_DIR=";
+        if (line.rfind(key, 0) != 0) continue;
+        std::string value = line.substr(key.size());
+        if (!value.empty() && value.front() == '"') value.erase(value.begin());
+        if (!value.empty() && value.back() == '"') value.pop_back();
+        const std::string homeToken = "$HOME";
+        if (value.rfind(homeToken, 0) == 0) value.replace(0, homeToken.size(), homePath.string());
+        if (!value.empty()) dir = value;
+        break;
+    }
+    if (dir.empty()) dir = homePath / "Downloads";
+#endif
+    ensureDir(dir);
+    return dir;
+}
+
 fs::path bookmarksPath() {
     return configDir() / "bookmarks.json";
+}
+
+fs::path defaultWavDownloadPath(const fs::path& source) {
+    const fs::path name = source.filename().empty() ? fs::path("recording.wav") : source.filename();
+    return downloadsDir() / name;
+}
+
+bool copyWavDownload(const fs::path& source, const fs::path& destIn, std::string& error) {
+    error.clear();
+    std::error_code ec;
+    if (source.empty() || !fs::exists(source, ec) || !fs::is_regular_file(source, ec)) {
+        error = "Recording file is missing";
+        return false;
+    }
+    fs::path dest = destIn;
+    if (dest.empty()) dest = defaultWavDownloadPath(source);
+    if (dest.parent_path().empty()) dest = fs::current_path() / dest;
+    if (fs::exists(dest, ec) && fs::is_directory(dest, ec)) dest /= source.filename();
+    if (dest.extension().empty()) dest += ".wav";
+    if (fs::exists(dest, ec) && fs::equivalent(source, dest, ec)) {
+        error = "Choose a different folder so the original recording stays in place";
+        return false;
+    }
+    ensureDir(dest.parent_path());
+    fs::copy_file(source, dest, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        error = "Could not save WAV: " + ec.message();
+        return false;
+    }
+    if (!fs::exists(source, ec)) {
+        error = "Original recording was moved unexpectedly";
+        return false;
+    }
+    return true;
 }
 
 std::string timestampFilename(const std::string& prefix, const std::string& ext) {

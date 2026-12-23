@@ -16,7 +16,7 @@
 # the FFmpeg download (the FFmpeg archive is cached in packaging/linux/ffmpeg/).
 set -euo pipefail
 
-VERSION=1.0.31
+VERSION=1.0.32
 RELEASE=1
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"

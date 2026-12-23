@@ -3,7 +3,7 @@
 %global appdir /usr/lib/nesdr-receiver
 
 Name:           nesdr-receiver
-Version:        1.0.31
+Version:        1.0.32
 Release:        1%{?dist}
 Summary:        SDR receiver for the Nooelec NESDR SMArt v5
 
@@ -88,6 +88,9 @@ exit 0
 %{_datadir}/applications/nesdr-receiver.desktop
 
 %changelog
+* Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.32-1
+- Recordings: add Download WAV so a copy can be saved without moving the original
+
 * Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.31-1
 - Add a dedicated HAM radio workspace for amateur HF, VHF and UHF reception
 

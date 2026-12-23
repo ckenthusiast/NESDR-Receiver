@@ -3,6 +3,7 @@
 #include "audio/wav.hpp"
 #include "record/audio_player.hpp"
 #include "record/audio_recorder.hpp"
+#include "util/paths.hpp"
 
 #include <cmath>
 #include <filesystem>
@@ -64,4 +65,15 @@ void test_wav() {
 
     auto list = listAudioRecordings(dir);
     check(!list.empty(), "recording browser lists wav files");
+
+    const auto downloads = downloadsDir();
+    check(!downloads.empty(), "downloads folder resolves");
+    const auto dest = dir / "exported" / "tone-copy.wav";
+    std::string error;
+    check(copyWavDownload(path, dest, error), "WAV download copies the recording");
+    check(std::filesystem::exists(path), "original WAV stays in place after download");
+    check(std::filesystem::exists(dest), "downloaded WAV copy exists");
+    check(std::filesystem::file_size(path) == std::filesystem::file_size(dest), "downloaded WAV matches the original size");
+    check(!copyWavDownload(path, path, error), "download refuses to overwrite the original recording");
+    check(std::filesystem::exists(path), "refused download leaves the original WAV in place");
 }

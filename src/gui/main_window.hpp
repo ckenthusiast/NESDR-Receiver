@@ -165,6 +165,10 @@ private:
     char tvQuery_[64] = {};
     char recordingQuery_[64] = {};
     std::string selectedRecording_;
+    bool wavDownloadOpen_ = false;
+    std::string wavDownloadSource_;
+    char wavDownloadDest_[512] = {};
+    std::string wavDownloadStatus_;
     std::vector<std::string> diagnosticLog_;
     double swHz_ = 9.650e6;
     bool sidebarPicked_ = false;
