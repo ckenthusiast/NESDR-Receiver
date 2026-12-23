@@ -1314,14 +1314,17 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
     pid_t pid = -1;
     int svcVideoPid = -1;
     int svcAudioPid = -1;
-    auto startFfmpeg = [&]() -> bool {
+    // v1.0.29: create the pipes before the reader threads start. In v1.0.28 the
+    // pipes were created inside startFfmpeg(), which for a selected service runs
+    // only after its PMT is known, so the readers captured videoPipe[0] /
+    // audioPipe[0] while they were still -1 and exited immediately.
     if (!makePipe(inPipe) || !makePipe(videoPipe) || !makePipe(audioPipe)) {
         setMessage("Could not create ffmpeg pipes");
         playing_ = false;
         closeTs();
-        return false;
+        return;
     }
-
+    auto startFfmpeg = [&]() -> bool {
     pid = fork();
     if (pid < 0) {
         ::close(inPipe[0]);
@@ -1351,8 +1354,22 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
             const int audioFd2 = relocate2(audioPipe[1]);
             if (inFd2 < 0 || videoFd2 < 0 || audioFd2 < 0) _exit(127);
             adopt2(inFd2, STDIN_FILENO);
+            // Unused outputs go to /dev/null so stdout is never left as the
+            // parent's stdout and fd 3 is never left as an unrelated fd.
+            auto devNull2 = [](int to) {
+                const int nul = ::open("/dev/null", O_WRONLY | O_CLOEXEC);
+                if (nul < 0) _exit(127);
+                if (nul != to) {
+                    if (dup2(nul, to) < 0) _exit(127);
+                    ::close(nul);
+                } else {
+                    fcntl(to, F_SETFD, 0);
+                }
+            };
             if (svcVideoPid >= 0) adopt2(videoFd2, STDOUT_FILENO);
+            else devNull2(STDOUT_FILENO);
             if (svcAudioPid >= 0) adopt2(audioFd2, 3);
+            else devNull2(3);
             const long maxFd2 = sysconf(_SC_OPEN_MAX);
             const int limit2 = maxFd2 > 0 && maxFd2 < 4096 ? static_cast<int>(maxFd2) : 4096;
             for (int fd = 4; fd < limit2; ++fd) ::close(fd);

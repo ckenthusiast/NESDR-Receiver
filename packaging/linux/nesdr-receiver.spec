@@ -3,7 +3,7 @@
 %global appdir /usr/lib/nesdr-receiver
 
 Name:           nesdr-receiver
-Version:        1.0.28
+Version:        1.0.29
 Release:        1%{?dist}
 Summary:        SDR receiver for the Nooelec NESDR SMArt v5
 
@@ -88,6 +88,9 @@ exit 0
 %{_datadir}/applications/nesdr-receiver.desktop
 
 %changelog
+* Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.29-1
+- Linux TV: create the ffmpeg pipes before the video/audio readers start; send unused ffmpeg outputs to /dev/null
+
 * Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.28-1
 - Linux TV: decode only the selected service video and audio PIDs so picture and sound match
 
