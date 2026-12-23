@@ -3,7 +3,7 @@
 %global appdir /usr/lib/nesdr-receiver
 
 Name:           nesdr-receiver
-Version:        1.0.29
+Version:        1.0.30
 Release:        1%{?dist}
 Summary:        SDR receiver for the Nooelec NESDR SMArt v5
 
@@ -88,6 +88,9 @@ exit 0
 %{_datadir}/applications/nesdr-receiver.desktop
 
 %changelog
+* Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.30-1
+- Linux DAB/DAB+: read IQ in blocks so the decoder keeps up with 2.048 MS/s and ensembles lock
+
 * Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.29-1
 - Linux TV: create the ffmpeg pipes before the video/audio readers start; send unused ffmpeg outputs to /dev/null
 

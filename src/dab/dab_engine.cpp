@@ -61,26 +61,43 @@ public:
 
     void setFrequency(int frequency) override {
         frequency_ = frequency;
+        cachePos_ = 0;
+        cacheLen_ = 0;
         if (radio_) radio_->setDabCenter(static_cast<double>(frequency));
     }
     int getFrequency() const override { return frequency_; }
     bool is_ok() override { return radio_ && radio_->running() && radio_->dabCaptureActive(); }
     bool restart() override {
         stopped_ = false;
+        cachePos_ = 0;
+        cacheLen_ = 0;
         return is_ok();
     }
     void stop() override { stopped_ = true; }
-    void reset() override {}
+    void reset() override {
+        cachePos_ = 0;
+        cacheLen_ = 0;
+    }
 
     int32_t getSamples(DSPCOMPLEX* buffer, int32_t size) override {
         if (!radio_ || size <= 0) return 0;
         int32_t got = 0;
-        const double deadline = nowSec() + 0.40;
+        double deadline = -1.0;
+        // Serve from a local block so the one-sample-at-a-time OFDM search does
+        // not lock the shared IQ ring (and read the clock) for every sample.
         while (got < size && !stopped_.load()) {
-            const size_t n = radio_->readDabIq(reinterpret_cast<Complex*>(buffer + got),
-                                               static_cast<size_t>(size - got));
-            got += static_cast<int32_t>(n);
-            if (got >= size) break;
+            if (cachePos_ < cacheLen_) {
+                const size_t n = std::min(static_cast<size_t>(size - got), cacheLen_ - cachePos_);
+                std::copy(cache_.begin() + static_cast<long>(cachePos_),
+                          cache_.begin() + static_cast<long>(cachePos_ + n), buffer + got);
+                cachePos_ += n;
+                got += static_cast<int32_t>(n);
+                continue;
+            }
+            cachePos_ = 0;
+            cacheLen_ = radio_->readDabIq(cache_.data(), cache_.size());
+            if (cacheLen_ > 0) continue;
+            if (deadline < 0.0) deadline = nowSec() + 0.40;
             if (nowSec() > deadline) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
@@ -96,7 +113,9 @@ public:
     }
 
     int32_t getSamplesToRead() override {
-        return radio_ ? static_cast<int32_t>(radio_->dabIqAvailable()) : 0;
+        const size_t local = cacheLen_ - cachePos_;
+        const size_t ring = radio_ ? radio_->dabIqAvailable() : 0;
+        return static_cast<int32_t>(local + ring);
     }
     float setGain(int gain) override {
         if (radio_) radio_->setGainDb(static_cast<float>(gain));
@@ -113,6 +132,9 @@ private:
     RadioEngine* radio_ = nullptr;
     int frequency_ = 225648000;
     std::atomic<bool> stopped_{false};
+    std::vector<Complex> cache_ = std::vector<Complex>(16384);
+    size_t cachePos_ = 0;
+    size_t cacheLen_ = 0;
 };
 
 class DabEngine::Impl : public RadioControllerInterface, public ProgrammeHandlerInterface {
