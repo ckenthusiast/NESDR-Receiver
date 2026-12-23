@@ -1,0 +1,15 @@
+FFmpeg Linux x86-64 LGPL build bundled with NESDR Receiver (Linux RPM/DEB)
+=========================================================================
+Build:    ffmpeg-n8.1-latest-linux64-lgpl-8.1.tar.xz (FFmpeg n8.1.4)
+Licence:  LGPL v3.0 (see FFMPEG-LICENSE.txt)
+Provider: BtbN/FFmpeg-Builds (FFmpeg.org recommended builds)
+Source:   https://github.com/BtbN/FFmpeg-Builds
+          https://ffmpeg.org/download.html
+          FFmpeg source: https://ffmpeg.org/releases/ (release 8.1.x)
+Archive SHA-256 (verified against the published checksums.sha256):
+  8f6c71086c0ee82925a8234e81cd22afa3cde14702d3fddcc6c6b337689ae0ef
+
+Bundled files: ffmpeg and ffplay, installed in /usr/lib/nesdr-receiver/ffmpeg/.
+They are used only by NESDR Receiver (put first on PATH by the
+/usr/bin/nesdr-receiver launcher) for DVB-T / Freeview TV and radio decoding
+and for the optional TV "Pop Out" window. They are not installed system-wide.

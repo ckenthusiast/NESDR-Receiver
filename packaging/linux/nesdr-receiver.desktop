@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NESDR Receiver
+Comment=SDR receiver for the Nooelec NESDR SMArt v5
+Exec=nesdr-receiver
+Icon=audio-x-generic
+Terminal=false
+Categories=AudioVideo;Audio;HamRadio;Utility;

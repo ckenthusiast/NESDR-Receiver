@@ -24,3 +24,13 @@ recordings/
 *.cs16
 compile_commands.json
 .idea/
+
+# Packaging build inputs (not stored in git)
+packaging/windows/stage/
+packaging/windows/zadig/
+packaging/linux/ffmpeg/
+packaging/linux/rpmbuild/
+packaging/linux/deb/
+*.rpm
+*.deb
+*.bundle

@@ -14,6 +14,7 @@ option(NESDR_BUILD_GUI "Build the native GUI application" ON)
 option(NESDR_BUILD_TESTS "Build the automated test suite" ON)
 option(NESDR_ENABLE_RTLSDR "Enable RTL-SDR / NESDR hardware support" ON)
 option(NESDR_FETCH_DEPS "Download third-party GUI/audio/JSON dependencies" ON)
+set(NESDR_ASSET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets" CACHE PATH "Directory that holds the bundled freqdb and civilian_radio data at runtime")
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
@@ -125,8 +126,8 @@ target_include_directories(nesdr_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(nesdr_core PUBLIC Threads::Threads nlohmann_json::nlohmann_json welle_dab)
 target_compile_definitions(nesdr_core PUBLIC KISSFFT)
 target_compile_definitions(nesdr_core PUBLIC NESDR_HAS_RTLSDR=${NESDR_HAS_RTLSDR})
-target_compile_definitions(nesdr_core PUBLIC NESDR_FREQDB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/freqdb")
-target_compile_definitions(nesdr_core PUBLIC NESDR_CIVILIAN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/civilian_radio")
+target_compile_definitions(nesdr_core PUBLIC NESDR_FREQDB_DIR="${NESDR_ASSET_DIR}/freqdb")
+target_compile_definitions(nesdr_core PUBLIC NESDR_CIVILIAN_DIR="${NESDR_ASSET_DIR}/civilian_radio")
 
 find_package(CURL QUIET)
 if(CURL_FOUND)
