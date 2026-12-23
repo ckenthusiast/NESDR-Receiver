@@ -100,6 +100,9 @@ private:
     void setError(const std::string& err);
     void pushTsBytes(const uint8_t* data, size_t len);
     void bulkReaderLoop();
+#ifdef __linux__
+    static void onAsyncBulk(void* transfer);
+#endif
 
 #ifdef NESDR_HAS_LIBUSB
     struct Impl;
@@ -125,7 +128,8 @@ private:
 
     mutable std::mutex tsMu_;
     std::condition_variable tsCv_;
-    std::deque<uint8_t> tsQueue_;
+    std::vector<uint8_t> tsQueue_;
+    size_t tsQueueHead_ = 0;
     static constexpr size_t kMaxQueueBytes = 4u * 1024u * 1024u;
 };
 

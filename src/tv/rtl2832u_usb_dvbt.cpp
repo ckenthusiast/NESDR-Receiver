@@ -1614,7 +1614,7 @@ bool Rtl2832uUsbDvbt::openAndTune(double centerHz, int bandwidthHz, const std::f
 
             {
                 std::lock_guard<std::mutex> lock(tsMu_);
-                tsQueue_.clear();
+                { tsQueue_.clear(); tsQueueHead_ = 0; }
             }
             tsBytesReceived_ = 0;
             rawBytesReceived_ = 0;
@@ -1700,7 +1700,7 @@ void Rtl2832uUsbDvbt::close() {
 
     {
         std::lock_guard<std::mutex> lock(tsMu_);
-        tsQueue_.clear();
+        { tsQueue_.clear(); tsQueueHead_ = 0; }
     }
     tsCv_.notify_all();
     tunedHz_ = 0.0;
@@ -1720,6 +1720,102 @@ Rtl2832uDvbtStats Rtl2832uUsbDvbt::lastTuneStats() const {
     return lastTuneStats_;
 }
 
+#ifdef __linux__
+namespace {
+// Linux: keep several bulk reads queued at all times. With one synchronous
+// libusb_bulk_transfer at a time there is a gap between transfers, and the
+// RTL2832U EPA FIFO can overflow, which shows up as bursts of TS packets with
+// the transport-error (TEI) bit set and a broken picture.
+constexpr int kAsyncTransfers = 12;
+constexpr int kAsyncBufBytes = 32 * 1024;
+
+struct AsyncBulkState {
+    Rtl2832uUsbDvbt* self = nullptr;
+    TsPacketAligner aligner;
+    std::vector<uint8_t> aligned;
+    int inFlight = 0;
+    bool stopping = false;
+    bool fatal = false;
+    int errLogCount = 0;
+};
+
+
+}  // namespace
+
+void Rtl2832uUsbDvbt::onAsyncBulk(void* transfer) {
+    libusb_transfer* xfer = static_cast<libusb_transfer*>(transfer);
+    auto* st = static_cast<AsyncBulkState*>(xfer->user_data);
+    Rtl2832uUsbDvbt* self = st->self;
+    const bool usable = xfer->status == LIBUSB_TRANSFER_COMPLETED ||
+                        (xfer->status == LIBUSB_TRANSFER_TIMED_OUT && xfer->actual_length > 0);
+    if (usable && xfer->actual_length > 0) {
+        if (!self->tuning_.load()) {
+            if (self->alignerReset_.exchange(false)) st->aligner.reset();
+            self->rawBytesReceived_.fetch_add(static_cast<uint64_t>(xfer->actual_length));
+            st->aligned.clear();
+            st->aligner.push(xfer->buffer, static_cast<size_t>(xfer->actual_length), st->aligned);
+            if (!st->aligned.empty()) {
+                self->tsBytesReceived_.fetch_add(st->aligned.size());
+                self->pushTsBytes(st->aligned.data(), st->aligned.size());
+            }
+        }
+    } else if (xfer->status == LIBUSB_TRANSFER_NO_DEVICE) {
+        self->setError("NESDR dongle disconnected");
+        dvbtDiagLog("bulkReaderLoop: NESDR dongle disconnected (LIBUSB_TRANSFER_NO_DEVICE)");
+        st->fatal = true;
+    } else if (xfer->status == LIBUSB_TRANSFER_STALL) {
+        if (st->errLogCount < 10) {
+            ++st->errLogCount;
+            dvbtDiagLog("bulkReaderLoop: stall on EP 0x81, clearing halt");
+        }
+        if (self->impl_ && self->impl_->dev) libusb_clear_halt(self->impl_->dev, 0x81);
+        st->aligner.reset();
+    } else if (xfer->status != LIBUSB_TRANSFER_COMPLETED && xfer->status != LIBUSB_TRANSFER_TIMED_OUT &&
+               xfer->status != LIBUSB_TRANSFER_CANCELLED) {
+        if (st->errLogCount < 10) {
+            ++st->errLogCount;
+            char buf[128];
+            std::snprintf(buf, sizeof(buf), "bulkReaderLoop: async bulk transfer status=%d", static_cast<int>(xfer->status));
+            dvbtDiagLog(buf);
+        }
+    }
+
+    if (!st->stopping && !st->fatal && !self->readerStop_.load() && self->open_.load() &&
+        xfer->status != LIBUSB_TRANSFER_CANCELLED) {
+        if (libusb_submit_transfer(xfer) == 0) return;
+    }
+    --st->inFlight;
+}
+
+void Rtl2832uUsbDvbt::bulkReaderLoop() {
+    AsyncBulkState st;
+    st.self = this;
+    st.aligned.reserve(kAsyncBufBytes + 188);
+    std::vector<std::vector<uint8_t>> buffers(kAsyncTransfers, std::vector<uint8_t>(kAsyncBufBytes));
+    std::vector<libusb_transfer*> xfers;
+    for (int i = 0; i < kAsyncTransfers; ++i) {
+        libusb_transfer* x = libusb_alloc_transfer(0);
+        if (!x) break;
+        libusb_fill_bulk_transfer(x, impl_->dev, 0x81, buffers[static_cast<size_t>(i)].data(), kAsyncBufBytes,
+                                  reinterpret_cast<libusb_transfer_cb_fn>(&Rtl2832uUsbDvbt::onAsyncBulk), &st, 1000);
+        xfers.push_back(x);
+    }
+    for (libusb_transfer* x : xfers) {
+        if (libusb_submit_transfer(x) == 0) ++st.inFlight;
+    }
+    if (st.inFlight == 0) dvbtDiagLog("bulkReaderLoop: could not queue async bulk transfers");
+
+    while (st.inFlight > 0) {
+        if ((readerStop_.load() || !open_.load() || st.fatal) && !st.stopping) {
+            st.stopping = true;
+            for (libusb_transfer* x : xfers) libusb_cancel_transfer(x);
+        }
+        timeval tv{0, 100000};
+        libusb_handle_events_timeout_completed(impl_->ctx, &tv, nullptr);
+    }
+    for (libusb_transfer* x : xfers) libusb_free_transfer(x);
+}
+#else
 void Rtl2832uUsbDvbt::bulkReaderLoop() {
     std::vector<uint8_t> raw(16384);
     std::vector<uint8_t> aligned;
@@ -1773,6 +1869,8 @@ void Rtl2832uUsbDvbt::bulkReaderLoop() {
     }
 }
 
+#endif
+
 #else  // !NESDR_HAS_LIBUSB
 
 bool rtl2832uUsbDevicePresent(bool) { return false; }
@@ -1802,13 +1900,41 @@ std::string Rtl2832uUsbDvbt::lastError() const {
 
 void Rtl2832uUsbDvbt::pushTsBytes(const uint8_t* data, size_t len) {
     if (!data || len == 0) return;
+#ifdef __linux__
+    // Drop TS packets flagged with the transport-error indicator (TEI). Their
+    // payload failed Reed-Solomon correction, and feeding them to FFmpeg breaks
+    // the MPEG-2 picture. Clean packets pass through unchanged.
+    std::vector<uint8_t> clean;
+    {
+        bool anyTei = false;
+        for (size_t off = 0; off + 188 <= len; off += 188) {
+            if (data[off] == 0x47 && (data[off + 1] & 0x80)) { anyTei = true; break; }
+        }
+        if (anyTei) {
+            clean.reserve(len);
+            for (size_t off = 0; off + 188 <= len; off += 188) {
+                if (data[off] == 0x47 && (data[off + 1] & 0x80)) continue;
+                clean.insert(clean.end(), data + off, data + off + 188);
+            }
+            const size_t tail = len % 188;
+            if (tail) clean.insert(clean.end(), data + len - tail, data + len);
+            data = clean.data();
+            len = clean.size();
+            if (len == 0) return;
+        }
+    }
+#endif
     {
         std::lock_guard<std::mutex> lock(tsMu_);
-        if (tsQueue_.size() + len > kMaxQueueBytes) {
-            const size_t drop = std::min(tsQueue_.size(), (tsQueue_.size() + len) - kMaxQueueBytes);
+        if (tsQueueHead_ > 0 && (tsQueueHead_ > 1024u * 1024u || tsQueueHead_ * 2 > tsQueue_.size())) {
+            tsQueue_.erase(tsQueue_.begin(), tsQueue_.begin() + static_cast<std::ptrdiff_t>(tsQueueHead_));
+            tsQueueHead_ = 0;
+        }
+        const size_t queued = tsQueue_.size() - tsQueueHead_;
+        if (queued + len > kMaxQueueBytes) {
+            const size_t drop = std::min(queued, (queued + len) - kMaxQueueBytes);
             // Keep drop aligned to 188-byte packet boundary
-            const size_t alignedDrop = (drop / 188u) * 188u;
-            tsQueue_.erase(tsQueue_.begin(), tsQueue_.begin() + static_cast<std::ptrdiff_t>(alignedDrop));
+            tsQueueHead_ += (drop / 188u) * 188u;
         }
         tsQueue_.insert(tsQueue_.end(), data, data + len);
     }
@@ -1822,10 +1948,14 @@ size_t Rtl2832uUsbDvbt::readTs(uint8_t* dst, size_t maxBytes, int timeoutMs) {
         tsCv_.wait_for(lock, std::chrono::milliseconds(timeoutMs),
                        [this] { return !tsQueue_.empty() || !open_.load(); });
     }
-    const size_t avail = std::min(maxBytes, tsQueue_.size());
-    for (size_t i = 0; i < avail; ++i) {
-        dst[i] = tsQueue_.front();
-        tsQueue_.pop_front();
+    const size_t avail = std::min(maxBytes, tsQueue_.size() - tsQueueHead_);
+    if (avail > 0) {
+        std::memcpy(dst, tsQueue_.data() + tsQueueHead_, avail);
+        tsQueueHead_ += avail;
+        if (tsQueueHead_ == tsQueue_.size()) {
+            { tsQueue_.clear(); tsQueueHead_ = 0; }
+            tsQueueHead_ = 0;
+        }
     }
     return avail;
 }

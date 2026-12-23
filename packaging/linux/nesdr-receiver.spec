@@ -3,7 +3,7 @@
 %global appdir /usr/lib/nesdr-receiver
 
 Name:           nesdr-receiver
-Version:        1.0.25
+Version:        1.0.26
 Release:        1%{?dist}
 Summary:        SDR receiver for the Nooelec NESDR SMArt v5
 
@@ -88,6 +88,9 @@ exit 0
 %{_datadir}/applications/nesdr-receiver.desktop
 
 %changelog
+* Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.26-1
+- Linux TV: queue several async libusb bulk reads and drop TEI-flagged TS packets
+
 * Wed Dec 23 2026 Daniel <dcforemanuk@googlemail.com> - 1.0.25-1
 - Enable unified userspace libusb-1.0 DVB-T driver on Linux (fixes multiplex lock)
 - Add +/-166.667 kHz DVB-T offset retries and increase kernel /dev/dvb fallback timeout

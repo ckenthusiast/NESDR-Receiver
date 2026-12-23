@@ -1,9 +1,9 @@
-# NESDR Receiver — Linux packaging (v25)
+# NESDR Receiver — Linux packaging (v26)
 
-Builds the Linux RPM and DEB packages of NESDR Receiver 1.0.25:
+Builds the Linux RPM and DEB packages of NESDR Receiver 1.0.26:
 
-- `nesdr-receiver-1.0.25-1.x86_64.rpm` (Fedora and other RPM distributions)
-- `nesdr-receiver_1.0.25_amd64.deb` (Debian, Ubuntu and derivatives)
+- `nesdr-receiver-1.0.26-1.x86_64.rpm` (Fedora and other RPM distributions)
+- `nesdr-receiver_1.0.26_amd64.deb` (Debian, Ubuntu and derivatives)
 
 ## What the packages install
 
@@ -43,8 +43,8 @@ and its SHA-256 is checked against the published checksum.
 
 ```
 packaging/linux/build-packages.sh
-sudo dnf install ./nesdr-receiver-1.0.25-1.x86_64.rpm
-sudo apt install ./nesdr-receiver_1.0.25_amd64.deb
+sudo dnf install ./nesdr-receiver-1.0.26-1.x86_64.rpm
+sudo apt install ./nesdr-receiver_1.0.26_amd64.deb
 ```
 
 After installing, unplug and replug the dongle so the udev rule applies.
