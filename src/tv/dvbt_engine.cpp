@@ -220,6 +220,18 @@ bool DvbtEngine::play(const std::string& name) {
     stopPlayback();
     playing_ = true;
     playStop_ = false;
+#ifdef __linux__
+    {
+        // A new channel starts with no picture: the previous channel's frame must
+        // not stay on screen while the new channel's audio plays, and if the new
+        // channel's video cannot be decoded the old picture must not remain.
+        std::lock_guard<std::mutex> lock(mu_);
+        frame_.assign(static_cast<size_t>(frameW_) * static_cast<size_t>(frameH_) * 3u, 0);
+        frameSeq_ = 0;
+        frameSeen_ = 0;
+        audio_.clear();
+    }
+#endif
     {
         std::lock_guard<std::mutex> lock(mu_);
         status_.playing = true;
@@ -1175,7 +1187,7 @@ void DvbtEngine::decodeLoop(int tsFd, uint16_t serviceId, bool closeTsFd, bool l
             std::snprintf(mapV, sizeof(mapV), "0:v:0?");
             std::snprintf(mapA, sizeof(mapA), "0:a:0?");
         }
-        execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-probesize", "3000000", "-analyzeduration",
+        execlp("ffmpeg", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-probesize", "3000000", "-analyzeduration",
                "3000000", "-err_detect", "ignore_err", "-f", "mpegts", "-i", "pipe:0", "-map", mapV, "-vf",
                "scale=640:360,fps=25", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1", "-map", mapA, "-ac", "1", "-ar",
                "48000", "-f", "f32le", "pipe:3", nullptr);

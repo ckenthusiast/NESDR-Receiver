@@ -298,6 +298,9 @@ void MainWindow::drawTvTab() {
         std::vector<uint8_t> rgb;
         int w = 0, h = 0;
         if (dvbt_.copyFrame(rgb, w, h)) uploadTvTexture(rgb, w, h, tvTexture_, tvTexW_, tvTexH_);
+#ifdef __linux__
+        else tvTexW_ = 0;  // no frame for the current channel: do not keep showing the previous picture
+#endif
         if (tvTexture_ && tvTexW_ > 0) {
             const float width = std::min(ImGui::GetContentRegionAvail().x, 640.0f);
             const float height = width * static_cast<float>(tvTexH_) / static_cast<float>(tvTexW_);

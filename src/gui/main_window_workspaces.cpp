@@ -1127,6 +1127,9 @@ void MainWindow::drawTvWorkspace() {
     int w = 0, h = 0;
     if (tvMode_ == 0) {
         if (dvbt_.copyFrame(rgb, w, h)) uploadTvTexture(rgb, w, h, tvTexture_, tvTexW_, tvTexH_);
+#ifdef __linux__
+        else tvTexW_ = 0;  // no frame for the current channel: do not keep showing the previous picture
+#endif
     } else if (analog_.copyFrame(rgb, w, h)) {
         uploadTvTexture(rgb, w, h, analogTexture_, analogTexW_, analogTexH_);
     }

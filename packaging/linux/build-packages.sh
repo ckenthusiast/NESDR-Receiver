@@ -4,8 +4,8 @@
 # Usage: packaging/linux/build-packages.sh [OUTPUT_DIR]
 #
 # Produces:
-#   nesdr-receiver-1.0.26-1.x86_64.rpm
-#   nesdr-receiver_1.0.26_amd64.deb
+#   nesdr-receiver-1.0.27-1.x86_64.rpm
+#   nesdr-receiver_1.0.27_amd64.deb
 #
 # Both packages contain the application, its fonts and databases, the udev rule
 # for the NESDR SMArt v5, and the LGPL FFmpeg/ffplay binaries used for TV
@@ -16,7 +16,7 @@
 # the FFmpeg download (the FFmpeg archive is cached in packaging/linux/ffmpeg/).
 set -euo pipefail
 
-VERSION=1.0.26
+VERSION=1.0.27
 RELEASE=1
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
